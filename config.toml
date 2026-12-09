@@ -1,0 +1,81 @@
+[bar]
+height = 32
+font = "Roboto"
+font_size = 15
+background = "#000000"
+foreground = "#f5f5f5"
+accent = "#33b5e5"
+
+[shade]
+swipe_threshold = 12
+commit_distance = 36
+animation_ms = 230
+flip_ms = 290
+panel_width = 438
+panel_height = 620
+slider_timeout_ms = 3500
+background = "rgba(12, 12, 12, 0.94)"
+
+[features]
+tray = true
+battery = true
+network_speed = true
+network_idle_bps = 1024
+cpu = true
+memory = true
+volume = true
+brightness = true
+notifications = true
+vram = false
+hide_in_fullscreen = true
+
+[notifications]
+ticker_ms = 2600
+max_icons = 8
+dismiss_animation_ms = 200
+
+[quick_settings]
+owner = true
+wifi = true
+bluetooth = true
+airplane = true
+wifi_command = ["nm-connection-editor"]
+bluetooth_command = ["blueman-manager"]
+settings_command = []
+
+[refresh]
+status_ms = 1000
+
+[audio]
+volume_step = 5
+
+[navigation]
+height = 44
+
+[[navigation.buttons]]
+label = "◀"
+command = ["niri", "msg", "action", "focus-column-left"]
+
+[[navigation.buttons]]
+label = "▲"
+command = ["niri", "msg", "action", "focus-window-up"]
+
+[[navigation.buttons]]
+label = "▼"
+command = ["niri", "msg", "action", "focus-window-down"]
+
+[[navigation.buttons]]
+label = "▶"
+command = ["niri", "msg", "action", "focus-column-right"]
+
+[[navigation.buttons]]
+label = "×"
+command = ["niri", "msg", "action", "close-window"]
+
+[[navigation.buttons]]
+label = "⥂"
+command = ["niri", "msg", "action", "switch-preset-column-width"]
+
+[[navigation.buttons]]
+label = "▣"
+command = ["niri", "msg", "action", "toggle-overview"]

@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=KitKat Statusbar
+Comment=Android KitKat-inspired GTK3 Wayland status bar
+Exec=/usr/bin/kitkat-statusbar
+Terminal=false
+X-GNOME-Autostart-enabled=true
