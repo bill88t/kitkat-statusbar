@@ -1,12 +1,13 @@
 pkgbase = kitkat-statusbar
 	pkgdesc = Android KitKat-inspired GTK3 Wayland status bar
-	pkgver = 0.1.0
+	pkgver = 0.2.0
 	pkgrel = 1
 	arch = any
 	license = unknown
 	depends = python>=3.11
 	depends = gtk3
 	depends = python-gobject
+	depends = python-setproctitle
 	depends = python-cairo
 	depends = gtk-layer-shell
 	depends = libdbusmenu-gtk3

@@ -14,6 +14,7 @@ flip_ms = 290
 panel_width = 438
 panel_height = 620
 slider_timeout_ms = 3500
+interaction_timeout_ms = 5000
 background = "rgba(12, 12, 12, 0.94)"
 
 [features]
@@ -35,13 +36,26 @@ max_icons = 8
 dismiss_animation_ms = 200
 
 [quick_settings]
-owner = true
-wifi = true
-bluetooth = true
-airplane = true
+# Row-major order: 1–12 tiles, 3 columns, up to 4 rows.
+# Standard: owner, brightness, settings, wifi, battery, volume,
+# airplane, bluetooth, navigation, cpu, memory, vram.
+tiles = [
+    "owner", "brightness", "custom/governor",
+    "wifi", "battery", "volume",
+    "airplane", "bluetooth", "navigation",
+    "cpu", "memory",
+]
 wifi_command = ["nm-connection-editor"]
 bluetooth_command = ["blueman-manager"]
 settings_command = []
+
+[[quick_settings.custom]]
+name = "governor"
+label = "Governor"
+icon = "power-profile-balanced-symbolic"
+exec = ["~/git/dotfiles/waybar/govfetch.sh"]
+interval = 2
+text_map = { B = "Powersave", C = "Conservative", P = "Performance" }
 
 [refresh]
 status_ms = 1000

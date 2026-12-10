@@ -7,6 +7,7 @@ from collections import deque
 from datetime import datetime
 import getpass
 import logging
+import json
 import pwd
 import math
 import re
@@ -16,6 +17,7 @@ import subprocess
 import time
 
 import gi
+from setproctitle import setproctitle
 
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
@@ -132,6 +134,11 @@ class KitKatBar:
         self.ticker_timer = 0
         self.notification_layout_timer = 0
         self._relayout_passes = 0
+        self._input_sources = {}
+        self._guarded_controls = set()
+        self._custom_tiles = []
+        self._swipe_resets = {}
+        self.audio_muted = False
 
         self.bar = Gtk.Window(type=Gtk.WindowType.TOPLEVEL)
         self.bar.set_decorated(False)
@@ -284,7 +291,7 @@ class KitKatBar:
         self.mode_icon.set_size_request(34, 30)
         self.mode_icon.connect("draw", self._draw_mode_icon)
         self.mode_button.add(self.mode_icon)
-        self.mode_button.connect("clicked", self._flip_page)
+        self._connect_action(self.mode_button, "clicked", self._flip_page)
         header.pack_end(self.mode_button, False, False, 0)
         self.clear_button = Gtk.Button()
         self.clear_button.set_no_show_all(True)
@@ -294,7 +301,7 @@ class KitKatBar:
         self.clear_button.get_child().show()
         self.clear_button.set_tooltip_text("Clear all notifications")
         self.clear_button.set_sensitive(False)
-        self.clear_button.connect("clicked", self._clear_notifications)
+        self._connect_action(self.clear_button, "clicked", self._clear_notifications)
         header.pack_end(self.clear_button, False, False, 0)
 
         page_frame = Gtk.Overlay()
@@ -337,27 +344,42 @@ class KitKatBar:
         options = self.config.get("quick_settings", {})
         settings_command = options.get("settings_command", [])
         if settings_command:
-            self.settings_tile.connect("clicked", self._run_action, settings_command)
+            self._connect_action(self.settings_tile, "clicked", self._run_action, settings_command)
         self._radio_button(self.wifi_tile, "wifi", options.get("wifi_command", ["nm-connection-editor"]))
         self._radio_button(self.bluetooth_tile, "bluetooth", options.get("bluetooth_command", ["blueman-manager"]))
-        self.airplane_tile.connect("clicked", lambda _button: self._toggle_radio("airplane"))
+        self._connect_action(self.airplane_tile, "clicked", lambda _button: self._toggle_radio("airplane"))
         for tile in (self.wifi_tile, self.bluetooth_tile, self.airplane_tile):
             tile.set_sensitive(False)
-        features = self.config["features"]
-        widgets = [(widget, icon) for enabled, widget, icon in (
-            (options.get("owner", True), self.owner_tile, "avatar-default-symbolic"),
-            (features["brightness"], self.brightness_tile, "display-brightness-symbolic"),
-            (bool(settings_command), self.settings_tile, "preferences-system-symbolic"),
-            (options.get("wifi", True), self.wifi_tile, "network-wireless-symbolic"),
-            (features["battery"], self.battery_tile, "battery-good-symbolic"),
-            (features["volume"], self.volume_tile, "audio-volume-high-symbolic"),
-            (options.get("airplane", True), self.airplane_tile, "airplane-mode-symbolic"),
-            (options.get("bluetooth", True), self.bluetooth_tile, "bluetooth-symbolic"),
-            (True, self.nav_toggle, "view-grid-symbolic"),
-            (features["cpu"], self.cpu_tile, "utilities-system-monitor-symbolic"),
-            (features["memory"], self.ram_tile, "drive-harddisk-symbolic"),
-            (features.get("vram", False), self.vram_tile, "video-display-symbolic"),
-        ) if enabled]
+
+        standard = {
+            "owner": (self.owner_tile, "avatar-default-symbolic"),
+            "brightness": (self.brightness_tile, "display-brightness-symbolic"),
+            "settings": (self.settings_tile, "preferences-system-symbolic"),
+            "wifi": (self.wifi_tile, "network-wireless-symbolic"),
+            "battery": (self.battery_tile, "battery-good-symbolic"),
+            "volume": (self.volume_tile, "audio-volume-high-symbolic"),
+
+            "airplane": (self.airplane_tile, "airplane-mode-symbolic"),
+            "bluetooth": (self.bluetooth_tile, "bluetooth-symbolic"),
+            "navigation": (self.nav_toggle, "view-grid-symbolic"),
+            "cpu": (self.cpu_tile, "utilities-system-monitor-symbolic"),
+            "memory": (self.ram_tile, "drive-harddisk-symbolic"),
+            "vram": (self.vram_tile, "video-display-symbolic"),
+        }
+        self.settings_tile.set_sensitive(bool(settings_command))
+        custom = {item["name"]: item for item in options["custom"]}
+        widgets = []
+        for name in options["tiles"]:
+            if name.startswith("custom/"):
+                item = custom[name[7:]]
+                button = Gtk.Button(label=item.get("label", item["name"]))
+                state = dict(options=item, button=button, polled=0.0, pending=False, action_pending=False, generation=0)
+                self._custom_tiles.append(state)
+                self._connect_action(button, "clicked", self._custom_action, state)
+                button.set_sensitive(bool(item.get("command")))
+                widgets.append((button, item.get("icon", "applications-system-symbolic")))
+            else:
+                widgets.append(standard[name])
         for index, (tile, icon_name) in enumerate(widgets):
             content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=7)
             content.set_valign(Gtk.Align.CENTER)
@@ -365,6 +387,7 @@ class KitKatBar:
             icon.set_pixel_size(29)
             icon.get_style_context().add_class("tile-icon")
             content.pack_start(icon, False, False, 0)
+            tile.tile_icon = icon
             if tile is self.battery_tile:
                 self.tile_battery_icon = icon
             if isinstance(tile, Gtk.Button):
@@ -380,6 +403,7 @@ class KitKatBar:
             label.set_xalign(0.5)
             label.set_justify(Gtk.Justification.CENTER)
             label.set_ellipsize(Pango.EllipsizeMode.END)
+            label.set_lines(2)
             content.pack_start(label, False, False, 0)
             cell.get_style_context().add_class("tile")
             cell.set_hexpand(True)
@@ -388,9 +412,10 @@ class KitKatBar:
         self.audio_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         self.audio_row.pack_start(self._label("VOL"), False, False, 0)
         self.mute_button = Gtk.Button(label="MUTE")
-        self.mute_button.connect("clicked", self._toggle_mute)
+        self._connect_action(self.mute_button, "clicked", self._toggle_mute)
         self.audio_row.pack_start(self.mute_button, False, False, 0)
         self.volume_scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 1.5, 0.01)
+        self._guard_control(self.volume_scale)
         step = max(1, int(self.config.get("audio", {}).get("volume_step", 5))) / 100
         self.volume_scale.set_increments(step, step * 5)
         self.volume_scale.set_draw_value(False)
@@ -401,11 +426,12 @@ class KitKatBar:
         self.audio_row.pack_start(self.volume_scale, True, True, 0)
         self.volume_popover = self._slider_popup(self.volume_tile, self.audio_row)
         self.brightness_scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 1, 100, 1)
+        self._guard_control(self.brightness_scale)
         self.brightness_scale.set_draw_value(False)
         self.brightness_scale.set_size_request(260, -1)
         self.brightness_write = self.brightness_scale.connect("value-changed", self._set_brightness)
         self.brightness_popover = self._slider_popup(self.brightness_tile, self.brightness_scale)
-        self.nav_toggle.connect("toggled", self._toggle_navigation)
+        self._connect_action(self.nav_toggle, "clicked", self._toggle_navigation)
         scroll = Gtk.ScrolledWindow()
         scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         self.notification_cards = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
@@ -422,6 +448,7 @@ class KitKatBar:
         handle.set_margin_bottom(4)
         panel.pack_end(handle, False, False, 0)
         self.shade_drag = Gtk.GestureDrag.new(handle)
+        self.shade_drag.connect("drag-begin", self._shade_drag_begin)
         self.shade_drag.connect("drag-update", self._shade_drag_update)
         self.shade_drag.connect("drag-end", self._shade_drag_end)
         self.shade_drag.connect("cancel", self._shade_drag_cancel)
@@ -432,13 +459,204 @@ class KitKatBar:
         self.blank_drag.connect("drag-end", self._blank_end)
         self.blank_drag.connect("cancel", self._blank_cancel)
 
+    def _begin_input(self, owner, expire) -> None:
+        self._end_input(owner)
+        duration = self.config["shade"]["interaction_timeout_ms"]
+        owner.input_deadline = time.monotonic() + duration / 1000
+
+        def timeout():
+            self._input_sources.pop(owner, None)
+            owner.input_deadline = 0.0
+            expire()
+            return GLib.SOURCE_REMOVE
+
+        self._input_sources[owner] = (GLib.timeout_add(duration, timeout), timeout)
+
+    def _input_valid(self, owner) -> bool:
+        if time.monotonic() < getattr(owner, "input_deadline", 0.0):
+            return True
+        source = self._input_sources.get(owner)
+        if source is not None:
+            GLib.source_remove(source[0])
+            source[1]()
+        return False
+
+    def _end_input(self, owner) -> None:
+        source = self._input_sources.pop(owner, None)
+        if source is not None:
+            GLib.source_remove(source[0])
+        owner.input_deadline = 0.0
+
+    def _expire_drag(self, gesture) -> None:
+        # Invalidate first: reset() can synchronously emit cancel/end signals.
+        gesture.allowed = False
+        self._pull_gesture = None
+        self._pulling = self._blank_pulling = self._blank_allowed = False
+        gesture.reset()
+        self._dismiss_slider()
+        self.volume_adjusting = False
+        self._stop_animations(self.shade)
+        self._set_shade_progress(0)
+        self.shown = False
+        self.shade.hide()
+
+    def _guard_control(self, widget) -> None:
+        if widget in self._guarded_controls:
+            return
+        self._guarded_controls.add(widget)
+        press = Gtk.GestureMultiPress.new(widget)
+        press.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        press.set_button(0)
+        widget.input_press = press
+
+        def expire():
+            # Insensitivity makes GTK cancel its own button/range grabs too;
+            # clearing our flags alone would leave the native press alive.
+            sensitive = widget.get_sensitive()
+            widget.set_sensitive(False)
+            press.reset()
+            hold = getattr(widget, "input_hold", None)
+            if hold is not None:
+                hold.did_hold = False
+                hold.reset()
+            widget.unset_state_flags(Gtk.StateFlags.ACTIVE | Gtk.StateFlags.PRELIGHT)
+            if widget is getattr(self, "volume_scale", None):
+                self.volume_adjusting = False
+            if widget is getattr(self, "nav_toggle", None):
+                widget.set_active(self.nav_shown)
+            widget.set_sensitive(sensitive)
+
+        def pressed(*_args):
+            self._begin_input(widget, expire)
+            if widget is getattr(self, "volume_scale", None):
+                self.volume_adjusting = True
+
+        def released(*_args):
+            if widget is getattr(self, "volume_scale", None):
+                self._volume_release(widget, None)
+
+        press.connect("pressed", pressed)
+        press.connect("released", released)
+
+        def key(_widget, _event):
+            self._begin_input(widget, expire)
+            return False
+
+        widget.connect("key-press-event", key)
+        widget.connect("scroll-event", key)
+
+        def destroy(_widget):
+            self._end_input(widget)
+            self._guarded_controls.discard(widget)
+
+        widget.connect("destroy", destroy)
+
+    def _connect_action(self, widget, signal_name, callback, *args) -> None:
+        self._guard_control(widget)
+
+        def action(control, *signal_args):
+            # No deadline means an accessibility/programmatic activation.
+            # An expired pointer/key sequence keeps its zero deadline until
+            # a genuinely new press, so a late release cannot run an action.
+            if hasattr(control, "input_deadline") and not self._input_valid(control):
+                if control is getattr(self, "nav_toggle", None):
+                    control.set_active(self.nav_shown)
+                return
+            callback(control, *signal_args, *args)
+
+        widget.connect(signal_name, action)
+
+    def _reset_inputs(self) -> None:
+        for owner in list(self._input_sources):
+            self._end_input(owner)
+        self._pull_gesture = None
+        self._pulling = self._blank_pulling = self._blank_allowed = False
+        self.volume_adjusting = False
+        for gesture in (self.drag, self.touch_drag, self.shade_drag, self.blank_drag):
+            gesture.allowed = False
+            gesture.reset()
+        for reset in list(self._swipe_resets.values()):
+            reset()
+        for widget in self._guarded_controls:
+            widget.input_deadline = 0.0
+            sensitive = widget.get_sensitive()
+            widget.set_sensitive(False)
+            widget.input_press.reset()
+            widget.unset_state_flags(Gtk.StateFlags.ACTIVE | Gtk.StateFlags.PRELIGHT)
+            widget.set_sensitive(sensitive)
+        for hold in self._radio_holds:
+            hold.did_hold = False
+            hold.reset()
+
+    def _refresh_custom_tiles(self, force: bool = False) -> None:
+        for state in self._custom_tiles:
+            item = state["options"]
+            if not item.get("exec") or state["pending"]:
+                continue
+            if not force and time.monotonic() - state["polled"] < item.get("interval", 2):
+                continue
+            state["polled"] = time.monotonic()
+            state["pending"] = True
+            state["generation"] += 1
+            generation = state["generation"]
+            deadline = time.monotonic() + self.config["shade"]["interaction_timeout_ms"] / 1000
+
+            def done(output, state=state, generation=generation, deadline=deadline):
+                if state["generation"] != generation:
+                    return
+                state["pending"] = False
+                if time.monotonic() >= deadline:
+                    return
+                item, button = state["options"], state["button"]
+                label = item.get("label", item["name"])
+                try:
+                    data = json.loads(output) if output is not None and item.get("return_type") == "json" else {"text": output}
+                    if not isinstance(data, dict):
+                        raise ValueError("expected a JSON object")
+                    text = data.get("text")
+                    value = str(text).strip().splitlines()[0] if text is not None and str(text).strip() else "Unavailable"
+                    value = item.get("text_map", {}).get(value, value)
+                    self._caption(button, label.splitlines()[0] + "\n" + value)
+                    button.set_tooltip_text(str(data.get("tooltip", item.get("tooltip", ""))))
+                    style = button.get_style_context()
+                    (style.add_class if data.get("active", False) else style.remove_class)("tile-on")
+                    button.tile_icon.set_from_icon_name(data.get("icon", item.get("icon", "applications-system-symbolic")), Gtk.IconSize.DIALOG)
+                except (ValueError, TypeError, GLib.Error):
+                    self._caption(button, label + "\nUnavailable")
+
+            run_radio([str(Path(part).expanduser()) if index == 0 else part
+                       for index, part in enumerate(item["exec"])], done)
+
+    def _custom_action(self, button, state) -> None:
+        command = state["options"].get("command", [])
+        if not command or state["action_pending"]:
+            return
+        state["pending"] = True
+        state["action_pending"] = True
+        state["generation"] += 1
+        generation = state["generation"]
+        deadline = time.monotonic() + self.config["shade"]["interaction_timeout_ms"] / 1000
+
+        def done(output):
+            if state["generation"] != generation:
+                return
+            state["pending"] = False
+            state["action_pending"] = False
+            if time.monotonic() >= deadline:
+                return
+            button.set_tooltip_text(None if output is not None else "Command failed")
+            self._refresh_custom_tiles(force=True)
+
+        run_radio([str(Path(part).expanduser()) if index == 0 else part
+                   for index, part in enumerate(command)], done)
+
     def _slider_popup(self, tile: Gtk.Button, control: Gtk.Widget) -> Gtk.Popover:
         popup = Gtk.Popover.new(tile)
         popup.set_position(Gtk.PositionType.BOTTOM)
         popup.get_style_context().add_class("slider-popup")
         popup.add(control)
         control.show_all()
-        tile.connect("clicked", self._show_slider, popup)
+        self._connect_action(tile, "clicked", self._show_slider, popup)
         return popup
 
     @staticmethod
@@ -448,6 +666,7 @@ class KitKatBar:
             tile.get_accessible().set_name(text.replace("\n", ": "))
 
     def _radio_button(self, button: Gtk.Button, name: str, open_command: list[str]) -> None:
+        self._guard_control(button)
         button.set_tooltip_text("Tap to open settings; hold to toggle")
         hold = Gtk.GestureLongPress.new(button)
         hold.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
@@ -457,14 +676,27 @@ class KitKatBar:
                 self._run_action(widget, open_command)
 
         def pressed(gesture, _x, _y):
+            if not self._input_valid(button):
+                return
             gesture.did_hold = True
             gesture.set_state(Gtk.EventSequenceState.CLAIMED)
             self._toggle_radio(name)
 
         hold.connect("begin", lambda gesture, _seq: setattr(gesture, "did_hold", False))
         hold.connect("pressed", pressed)
-        hold.connect("end", lambda gesture, _seq: GLib.idle_add(setattr, gesture, "did_hold", False))
-        button.connect("clicked", tap)
+        def ended(gesture, _seq):
+            deadline = getattr(button, "input_deadline", 0.0)
+
+            def clear():
+                if getattr(button, "input_deadline", 0.0) == deadline:
+                    gesture.did_hold = False
+                return GLib.SOURCE_REMOVE
+
+            GLib.idle_add(clear)
+
+        hold.connect("end", ended)
+        button.input_hold = hold
+        self._connect_action(button, "clicked", tap)
         self._radio_holds.append(hold)
 
     def _refresh_radios(self, force: bool = False) -> None:
@@ -483,10 +715,10 @@ class KitKatBar:
             self._radio_pending.discard("bluetooth-query")
             self._set_radio_state("bluetooth", self.bluetooth_tile, "Bluetooth", bluetooth_state(output or ""))
 
-        if (options.get("wifi", True) or options.get("airplane", True)) and "network" not in self._radio_pending:
+        if {"wifi", "airplane"}.intersection(options["tiles"]) and "network" not in self._radio_pending:
             self._radio_pending.add("network")
             run_radio(NETWORK_QUERY, network)
-        if options.get("bluetooth", True) and "bluetooth-query" not in self._radio_pending:
+        if "bluetooth" in options["tiles"] and "bluetooth-query" not in self._radio_pending:
             self._radio_pending.add("bluetooth-query")
             run_radio(BLUETOOTH_QUERY, bluetooth)
 
@@ -578,6 +810,8 @@ class KitKatBar:
             duration = max(0, self.config.get("notifications", {}).get("dismiss_animation_ms", 200)) / 1000
 
             def step():
+                if dismiss and not self._input_valid(gesture):
+                    return GLib.SOURCE_REMOVE
                 progress = min(1.0, (time.monotonic() - start) / duration) if duration else 1.0
                 set_offset(start_x + (end_x - start_x) * (1 - (1 - progress) ** 3))
                 if progress < 1:
@@ -586,7 +820,16 @@ class KitKatBar:
                 if dismiss and self.notification_daemon is not None:
                     card.set_opacity(0)
                     set_offset(0)
-                    GLib.idle_add(self.notification_daemon.dismiss, identifier)
+                    def commit():
+                        daemon = self.notification_daemon
+                        if daemon is not None and gesture.dismissing and self._input_valid(gesture) and self.shown:
+                            daemon.dismiss(identifier)
+                        self._end_input(gesture)
+                        return GLib.SOURCE_REMOVE
+
+                    GLib.idle_add(commit)
+                else:
+                    self._end_input(gesture)
                 return GLib.SOURCE_REMOVE
 
             if duration:
@@ -606,9 +849,10 @@ class KitKatBar:
             drag.start_offset = current_offset()
             drag.allowed = True
             drag.claimed = False
+            self._begin_input(drag, reset)
 
         def update(drag, x, y):
-            if not drag.allowed:
+            if not drag.allowed or not self._input_valid(drag):
                 return
             if drag.claimed:
                 set_offset(drag.start_offset + x)
@@ -625,7 +869,7 @@ class KitKatBar:
         def end(drag, x, _y):
             daemon = self.notification_daemon
             logging.getLogger(__name__).debug("notification %s swipe end x=%.1f allowed=%s claimed=%s", identifier, x, drag.allowed, drag.claimed)
-            if drag.allowed and drag.claimed:
+            if drag.allowed and self._input_valid(drag) and drag.claimed:
                 distance = drag.start_offset + x
                 commit = daemon is not None and abs(distance) >= self.config.get("shade", {}).get("commit_distance", 36)
                 end_x = math.copysign(target.get_allocated_width(), distance) if commit else 0
@@ -634,17 +878,32 @@ class KitKatBar:
             drag.claimed = False
 
         def cancel(drag, _sequence):
+            self._end_input(drag)
             if drag.allowed and drag.claimed:
                 animate(0, False)
             drag.allowed = False
             drag.claimed = False
 
+        def reset():
+            gesture.allowed = gesture.claimed = False
+            self._end_input(gesture)
+            if gesture.animation:
+                GLib.source_remove(gesture.animation)
+                gesture.animation = 0
+            gesture.dismissing = False
+            set_offset(0)
+            card.set_opacity(1)
+            gesture.reset()
+
         def destroy(_widget):
+            self._end_input(gesture)
+            self._swipe_resets.pop(gesture, None)
             if gesture.animation:
                 GLib.source_remove(gesture.animation)
                 gesture.animation = 0
 
         target.connect("destroy", destroy)
+        self._swipe_resets[gesture] = reset
         gesture.connect("drag-begin", begin)
         gesture.connect("drag-update", update)
         gesture.connect("drag-end", end)
@@ -744,14 +1003,14 @@ class KitKatBar:
                 actions = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE)
                 for key, label in item.actions:
                     button = Gtk.Button(label=label[:64] or item.app)
-                    button.connect("clicked", lambda _button, i=item.id, k=key: daemon.invoke(i, k))
+                    self._connect_action(button, "clicked", lambda _button, i=item.id, k=key: daemon.invoke(i, k))
                     actions.add(button)
                 text.pack_start(actions, False, False, 0)
             card.pack_start(text, True, True, 0)
             dismiss = Gtk.Button(label="×")
             dismiss.set_tooltip_text("Dismiss notification")
             dismiss.set_valign(Gtk.Align.START)
-            dismiss.connect("clicked", lambda _button, i=item.id: daemon.dismiss(i))
+            self._connect_action(dismiss, "clicked", lambda _button, i=item.id: daemon.dismiss(i))
             card.pack_end(dismiss, False, False, 0)
             stamp = self._label(item.received.strftime("%H:%M"), "notification-body")
             stamp.set_valign(Gtk.Align.START)
@@ -831,6 +1090,7 @@ class KitKatBar:
         return GLib.SOURCE_REMOVE
 
     def _dismiss_slider(self) -> None:
+        self.volume_adjusting = False
         if self.popup_timer:
             GLib.source_remove(self.popup_timer)
             self.popup_timer = 0
@@ -839,6 +1099,10 @@ class KitKatBar:
             popup.hide()
 
     def _set_brightness(self, scale: Gtk.Scale) -> None:
+        if self.active_popup is not self.brightness_popover:
+            return
+        if hasattr(scale, "input_deadline") and not self._input_valid(scale):
+            return
         value = round(scale.get_value())
         output = _run(["brightnessctl", "--class=backlight", "--machine-readable", "set", f"{value}%"])
         self._caption(self.brightness_tile, f"Brightness\n{value}%" if output else "Brightness\nUnavailable")
@@ -879,7 +1143,7 @@ class KitKatBar:
                 self._run_action(button, command)
                 button.set_state_flags(Gtk.StateFlags.NORMAL, True)
 
-            button.connect("clicked", clicked)
+            self._connect_action(button, "clicked", clicked)
             self.navbar_row.pack_start(button, True, True, 0)
         self.navbar_row.show_all()
 
@@ -940,13 +1204,14 @@ class KitKatBar:
         interface, down, up = _network_bytes()
         rates = self.sampler.update(down, up, time.monotonic(), interface)
         features = self.config.get("features", {})
+        selected = self.config["quick_settings"]["tiles"]
         self.network_label.set_visible(features.get("network_speed", True))
         if features.get("network_speed", True):
             idle_limit = features.get("network_idle_bps", 1024)
             self.network_label.set_visible(max(rates) >= idle_limit)
             self.network_label.set_text(format_rate(*rates))
-        battery = _battery_state() if features.get("battery", True) else None
-        self.battery_icon.set_visible(battery is not None)
+        battery = _battery_state() if features.get("battery", True) or "battery" in selected else None
+        self.battery_icon.set_visible(battery is not None and features.get("battery", True))
         if battery is not None and battery != self.battery_readout:
             level, charging = battery
             glyph = _battery_pixbuf(level, charging)
@@ -960,23 +1225,20 @@ class KitKatBar:
             suffix = "-charging" if battery and battery[1] else ""
             self.tile_battery_icon.set_from_icon_name(f"battery-{name}{suffix}-symbolic", Gtk.IconSize.DIALOG)
 
-        if features.get("cpu", True):
+        if "cpu" in selected:
             self.cpu_tile.set_text(f"CPU\n{self._cpu_percent()}%")
-        if features.get("memory", True):
+        if "memory" in selected:
             self.ram_tile.set_text(_memory_text().replace("RAM  ", "RAM\n", 1))
-        if features.get("vram", False):
+        if "vram" in selected:
             self.vram_tile.set_text(self._vram_text().replace("VRAM ", "VRAM\n", 1))
         if not self.shown:
             return True
         if self.pages.get_visible_child_name() == "settings":
             self._refresh_radios()
-        volume = self._volume() if features["volume"] else None
-        self.volume_tile.set_sensitive(volume is not None)
-        if should_sync_volume_readback(volume, self.volume_adjusting):
-            with self.volume_scale.handler_block(self.volume_write):
-                self.volume_scale.set_value(volume)
-            self._caption(self.volume_tile, f"Volume\n{volume:.0%}")
-        brightness = _brightness() if features["brightness"] else None
+            self._refresh_custom_tiles()
+        if "volume" in selected:
+            self._refresh_audio()
+        brightness = _brightness() if "brightness" in selected else None
         self.brightness_tile.set_sensitive(brightness is not None)
         if brightness is not None and not self.brightness_popover.get_visible():
             with self.brightness_scale.handler_block(self.brightness_write):
@@ -1011,34 +1273,59 @@ class KitKatBar:
         return "VRAM n/a"
 
     @staticmethod
-    def _volume() -> float | None:
+    def _audio_state() -> tuple[float, bool] | None:
         output = _run(["wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@"])
         match = re.search(r"Volume:\s*([0-9.]+)", output)
-        return min(1.5, float(match.group(1))) if match else None
+        return (min(1.5, float(match.group(1))), "[MUTED]" in output) if match else None
+
+    def _refresh_audio(self) -> None:
+        state = self._audio_state()
+        for tile in (self.volume_tile, self.mute_button):
+            tile.set_sensitive(state is not None)
+        if state is None:
+            self._caption(self.volume_tile, "Volume\nUnavailable")
+
+            return
+        volume, self.audio_muted = state
+        if should_sync_volume_readback(volume, self.volume_adjusting):
+            with self.volume_scale.handler_block(self.volume_write):
+                self.volume_scale.set_value(volume)
+        self._caption(self.volume_tile, "Volume\nMuted" if self.audio_muted else f"Volume\n{volume:.0%}")
+
+        self.mute_button.set_label("UNMUTE" if self.audio_muted else "MUTE")
+
+        if hasattr(self.volume_tile, "tile_icon"):
+            self.volume_tile.tile_icon.set_from_icon_name(
+                "audio-volume-muted-symbolic" if self.audio_muted else "audio-volume-high-symbolic", Gtk.IconSize.DIALOG)
 
     def _volume_press(self, _scale: Gtk.Scale, _event: Gdk.EventButton) -> bool:
-        self.volume_adjusting = True
+        self.volume_adjusting = self._input_valid(_scale)
         return False
 
     def _volume_release(self, _scale: Gtk.Scale, _event: Gdk.EventButton) -> bool:
-        GLib.idle_add(self._clear_volume_adjusting)
+        GLib.idle_add(self._clear_volume_adjusting, getattr(_scale, "input_deadline", 0.0))
         return False
 
-    def _clear_volume_adjusting(self) -> bool:
-        self.volume_adjusting = False
+    def _clear_volume_adjusting(self, deadline: float) -> bool:
+        if getattr(self.volume_scale, "input_deadline", 0.0) == deadline:
+            self.volume_adjusting = False
         return GLib.SOURCE_REMOVE
 
     def _set_volume(self, scale: Gtk.Scale) -> None:
         if self.active_popup is not self.volume_popover:
             return
+        if hasattr(scale, "input_deadline") and not self._input_valid(scale):
+            return
         value = f"{scale.get_value():.2f}"
         _run(["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", value])
-        self._caption(self.volume_tile, f"Volume\n{scale.get_value():.0%}")
+        self._caption(self.volume_tile, "Volume\nMuted" if self.audio_muted else f"Volume\n{scale.get_value():.0%}")
         self._reset_slider_timer()
 
-    @staticmethod
-    def _toggle_mute(_button: Gtk.Button) -> None:
+    def _toggle_mute(self, _button: Gtk.Button) -> None:
         _run(["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"])
+        self._refresh_audio()
+        if self.active_popup is not None:
+            self._reset_slider_timer()
 
     @staticmethod
     def _run_action(_button: Gtk.Button, command: list[str]) -> None:
@@ -1063,19 +1350,29 @@ class KitKatBar:
         return gesture
 
     def _drag_begin(self, gesture: Gtk.GestureDrag, x: float, _y: float) -> None:
+        gesture.allowed = False
+        self._end_input(gesture)
         event = gesture.get_last_event(gesture.get_last_updated_sequence())
         if gesture is self.drag and event and event.type == Gdk.EventType.TOUCH_BEGIN:
             gesture.set_state(Gtk.EventSequenceState.DENIED)
             return
         if self.shown:
             return
+        previous = getattr(self, "_pull_gesture", None)
+        if previous is not None and previous is not gesture:
+            previous.allowed = False
+            self._end_input(previous)
+            previous.reset()
+        gesture.allowed = True
+        self._begin_input(gesture, lambda: self._expire_drag(gesture))
         self._pull_gesture = gesture
         self._pull_page = "settings" if x >= self.bar.get_allocated_width() / 2 else "notifications"
         width = self.bar.get_allocated_width()
         self._pending_side = "left" if x < width / 3 else "center" if x < 2 * width / 3 else "right"
 
     def _drag_update(self, gesture: Gtk.GestureDrag, offset_x: float, offset_y: float) -> None:
-        if getattr(self, "_pull_gesture", None) is not gesture:
+        if (getattr(self, "_pull_gesture", None) is not gesture
+                or not gesture.allowed or not self._input_valid(gesture)):
             return
         threshold = self.config.get("shade", {}).get("swipe_threshold", 12)
         if not self._pulling:
@@ -1087,14 +1384,27 @@ class KitKatBar:
         self._set_shade_progress(offset_y / self.panel_height)
 
     def _drag_end(self, gesture: Gtk.GestureDrag, _x: float, y: float) -> None:
-        if getattr(self, "_pull_gesture", None) is gesture and self._pulling:
-            self._pulling = False
+        if getattr(self, "_pull_gesture", None) is not gesture:
+            return
+        valid = gesture.allowed and self._input_valid(gesture)
+        pulling = self._pulling
+        gesture.allowed = False
+        self._pull_gesture = None
+        self._pulling = False
+        if valid and pulling:
             self._slide_to(1 if y >= self.config.get("shade", {}).get("commit_distance", 36) else 0)
+        else:
+            self._end_input(gesture)
 
     def _drag_cancel(self, gesture: Gtk.GestureDrag, _sequence) -> None:
-        if getattr(self, "_pull_gesture", None) is gesture and self._pulling:
+        if getattr(self, "_pull_gesture", None) is gesture:
+            pulling = self._pulling
+            gesture.allowed = False
+            self._end_input(gesture)
+            self._pull_gesture = None
             self._pulling = False
-            self._slide_to(0)
+            if pulling:
+                self._hide_shade()
 
     def _place_panel(self) -> None:
         display = self.bar.get_display()
@@ -1170,15 +1480,28 @@ class KitKatBar:
         start = self.shade_progress
         duration = self.config.get("shade", {}).get("animation_ms", 230) / 1000
         started = time.monotonic()
+        leases = [gesture for gesture in (self.drag, self.touch_drag, self.shade_drag, self.blank_drag)
+                  if gesture in self._input_sources]
 
         def finish() -> None:
+            if any(not self._input_valid(gesture) for gesture in leases):
+                return
             self._set_shade_progress(target)
             self.slide_timer = 0
+            # Keep the original five-second lease until the shade actually
+            # reaches an endpoint, not merely until the finger is released.
+            for gesture in (self.drag, self.touch_drag, self.shade_drag, self.blank_drag):
+                self._end_input(gesture)
+                gesture.allowed = False
+            self._pull_gesture = None
+            self._pulling = self._blank_pulling = self._blank_allowed = False
             if not target:
                 self.shown = False
                 self.shade.hide()
 
         def step() -> bool:
+            if any(not self._input_valid(gesture) for gesture in leases):
+                return GLib.SOURCE_REMOVE
             t = (time.monotonic() - started) / duration
             if t >= 1:
                 finish()
@@ -1284,6 +1607,8 @@ class KitKatBar:
             self.pages.queue_draw()
 
     def _stop_animations(self, _widget: Gtk.Widget) -> None:
+        self._reset_inputs()
+        self._dismiss_slider()
         if self.slide_timer:
             GLib.source_remove(self.slide_timer)
             self.slide_timer = 0
@@ -1319,17 +1644,32 @@ class KitKatBar:
         self.volume_adjusting = False
         self._slide_to(0)
 
+    def _shade_drag_begin(self, gesture, _x, _y) -> None:
+        gesture.allowed = self.shown and not self._pulling
+        if gesture.allowed:
+            self._begin_input(gesture, lambda: self._expire_drag(gesture))
+
     def _shade_drag_update(self, gesture: Gtk.GestureDrag, offset_x: float, offset_y: float) -> None:
+        if not getattr(gesture, "allowed", False) or not self._input_valid(gesture):
+            return
         threshold = self.config.get("shade", {}).get("swipe_threshold", 12)
         if -offset_y > abs(offset_x) and is_pull_up(offset_y, threshold):
             gesture.set_state(Gtk.EventSequenceState.CLAIMED)
             self._set_shade_progress(1 + offset_y / self.panel_height)
 
-    def _shade_drag_end(self, _gesture: Gtk.GestureDrag, _x: float, y: float) -> None:
-        self._finish_shade_drag(y)
+    def _shade_drag_end(self, gesture: Gtk.GestureDrag, _x: float, y: float) -> None:
+        valid = getattr(gesture, "allowed", False) and self._input_valid(gesture)
+        gesture.allowed = False
+        if valid and self.shade_progress < 1:
+            self._finish_shade_drag(y)
+        else:
+            self._end_input(gesture)
 
-    def _shade_drag_cancel(self, *_args) -> None:
-        if self.shade_progress < 1:
+    def _shade_drag_cancel(self, gesture, *_args) -> None:
+        valid = getattr(gesture, "allowed", False)
+        gesture.allowed = False
+        self._end_input(gesture)
+        if valid and self.shown and self.shade_progress < 1:
             self._slide_to(1)
 
     def _finish_shade_drag(self, y: float) -> None:
@@ -1346,6 +1686,7 @@ class KitKatBar:
         return adjustment.get_upper() - adjustment.get_page_size() > 4
 
     def _blank_begin(self, gesture: Gtk.GestureDrag, x: float, y: float) -> None:
+        self._end_input(gesture)
         self._blank_pulling = False
         position = self._panel_position
         width, height = self.shade_panel.get_size_request()
@@ -1364,9 +1705,12 @@ class KitKatBar:
             self._blank_allowed = self.shown and position is not None and width > 1
         if not self._blank_allowed:
             gesture.set_state(Gtk.EventSequenceState.DENIED)
+        else:
+            self._begin_input(gesture, lambda: self._expire_drag(gesture))
 
     def _blank_update(self, gesture: Gtk.GestureDrag, offset_x: float, offset_y: float) -> None:
-        if not self.shown or not getattr(self, "_blank_allowed", False):
+        if (not self.shown or not getattr(self, "_blank_allowed", False)
+                or not self._input_valid(gesture)):
             return
         threshold = self.config.get("shade", {}).get("swipe_threshold", 12)
         if not self._blank_pulling:
@@ -1376,14 +1720,20 @@ class KitKatBar:
             self._blank_pulling = True
         self._set_shade_progress(1 + offset_y / self.panel_height)
 
-    def _blank_end(self, _gesture: Gtk.GestureDrag, _x: float, y: float) -> None:
-        if self._blank_pulling:
-            self._blank_pulling = False
+    def _blank_end(self, gesture: Gtk.GestureDrag, _x: float, y: float) -> None:
+        valid = self._blank_allowed and self._input_valid(gesture)
+        pulling = self._blank_pulling
+        self._blank_allowed = self._blank_pulling = False
+        if valid and pulling:
             self._finish_shade_drag(y)
+        else:
+            self._end_input(gesture)
 
-    def _blank_cancel(self, *_args) -> None:
-        if self._blank_pulling:
-            self._blank_pulling = False
+    def _blank_cancel(self, gesture, *_args) -> None:
+        pulling = self._blank_pulling
+        self._end_input(gesture)
+        self._blank_allowed = self._blank_pulling = False
+        if pulling:
             if self.shade_progress < 1:
                 self._slide_to(1)
 
@@ -1394,6 +1744,8 @@ class KitKatBar:
         return False
 
 def main(argv: list[str] | None = None) -> int:
+    # Rename both the kernel comm and argv shown by process monitors.
+    setproctitle("kitkat-statusbar")
     # Let the kernel terminate immediately, bypassing PyGObject's SIGINT fallback.
     signal.signal(signal.SIGINT, signal.SIG_DFL)
     parser = argparse.ArgumentParser(description="KitKat-inspired Wayland status bar")

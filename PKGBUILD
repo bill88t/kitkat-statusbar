@@ -1,6 +1,6 @@
 # Maintainer: Bill Sideris <bill88t@feline.gr>
 pkgname=kitkat-statusbar
-pkgver=0.1.0
+pkgver=0.2.0
 pkgrel=1
 pkgdesc="Android KitKat-inspired GTK3 Wayland status bar"
 arch=('any')
@@ -9,6 +9,7 @@ depends=(
     'python>=3.11'
     'gtk3'
     'python-gobject'
+    'python-setproctitle'
     'python-cairo'
     'gtk-layer-shell'
     'libdbusmenu-gtk3'
