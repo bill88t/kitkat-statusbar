@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
-Name=KitKat Statusbar
-Comment=Android KitKat-inspired GTK3 Wayland status bar
-Exec=/usr/bin/kitkat-statusbar
+Name=NiriKat Bar
+Comment=Android KitKat-inspired status bar for Niri
+Exec=/usr/bin/nirikat-bar
 Terminal=false
 X-GNOME-Autostart-enabled=true

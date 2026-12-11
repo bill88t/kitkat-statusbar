@@ -67,6 +67,7 @@ volume_step = 5
 
 [navigation]
 height = 44
+menu_command = ["nirikat-launcher", "--power-menu"]
 
 [[navigation.buttons]]
 label = "◀"

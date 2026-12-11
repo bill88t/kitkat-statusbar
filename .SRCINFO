@@ -1,7 +1,8 @@
-pkgbase = kitkat-statusbar
-	pkgdesc = Android KitKat-inspired GTK3 Wayland status bar
-	pkgver = 0.2.0
+pkgbase = nirikat
+	pkgdesc = Android KitKat-inspired status bar, notifications and app launcher for Niri
+	pkgver = 0.3.0
 	pkgrel = 1
+	url = https://github.com/bill88t/nirikat
 	arch = any
 	license = unknown
 	depends = python>=3.11
@@ -17,6 +18,9 @@ pkgbase = kitkat-statusbar
 	optdepends = nm-connection-editor: Wi-Fi tile tap action
 	optdepends = bluez-utils: Bluetooth tile power control
 	optdepends = blueman: Bluetooth tile tap action
+	provides = kitkat-statusbar=0.3.0
+	conflicts = kitkat-statusbar
+	replaces = kitkat-statusbar
 	backup = etc/kitkat-statusbar/config.toml
 
-pkgname = kitkat-statusbar
+pkgname = nirikat

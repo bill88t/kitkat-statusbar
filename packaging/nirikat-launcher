@@ -1,0 +1,3 @@
+#!/bin/sh
+export PYTHONPATH="/usr/lib/nirikat${PYTHONPATH:+:$PYTHONPATH}"
+exec /usr/bin/python -m kitkat_statusbar.launcher --config /etc/kitkat-statusbar/config.toml "$@"

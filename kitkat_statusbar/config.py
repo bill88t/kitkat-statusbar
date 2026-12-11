@@ -26,7 +26,7 @@ DEFAULT_CONFIG = {
                     "exec": ["~/git/dotfiles/waybar/govfetch.sh"], "interval": 2,
                     "text_map": {"B": "Powersave", "C": "Conservative", "P": "Performance"}}],
     },
-    "navigation": {"buttons": [], "height": 44},
+    "navigation": {"buttons": [], "height": 44, "menu_command": ["nirikat-launcher", "--power-menu"]},
     "notifications": {"dismiss_animation_ms": 200, "ticker_ms": 2600, "ticker_animation_ms": 180},
 }
 
@@ -53,6 +53,9 @@ def load_config(path: str | Path) -> dict:
     height = config["bar"]["height"]
     if not isinstance(height, int) or isinstance(height, bool) or height <= 0:
         raise ValueError("bar.height must be a positive integer")
+    menu_command = config["navigation"]["menu_command"]
+    if not isinstance(menu_command, list) or not all(isinstance(arg, str) and arg for arg in menu_command):
+        raise ValueError("navigation.menu_command must be an argument array")
     timeout = config["shade"]["interaction_timeout_ms"]
     if type(timeout) is not int or not 1 <= timeout <= 5000:
         raise ValueError("shade.interaction_timeout_ms must be between 1 and 5000")

@@ -1,4 +1,4 @@
-"""GTK3/Wayland KitKat-style status bar and pull-down shade."""
+"""NiriKat's GTK3/Wayland status bar and pull-down shade."""
 
 from __future__ import annotations
 
@@ -808,8 +808,7 @@ class KitKatBar:
         daemon = self.notification_daemon
         if daemon is not None:
             self._hide_shade()
-            for identifier in list(daemon.items):
-                daemon.dismiss(identifier)
+            daemon.dismiss_all()
 
     @staticmethod
     def _notification_revealed(row: Gtk.Revealer, _property) -> None:
@@ -1161,12 +1160,18 @@ class KitKatBar:
     def _populate_navigation(self) -> None:
         for child in self.navbar_row.get_children():
             self.navbar_row.remove(child)
-        for item in self.config.get("navigation", {}).get("buttons", []):
+        options = self.config["navigation"]
+        items = []
+        if menu_command := options["menu_command"]:
+            items.append({"label": "○", "command": menu_command, "tooltip": "Open menu"})
+        items.extend(options.get("buttons", []))
+        for item in items:
             command = item.get("command", [])
             if not isinstance(command, list) or not command or not all(isinstance(part, str) for part in command):
                 continue
             button = Gtk.Button(label=str(item.get("label", "?")))
-            button.set_tooltip_text(" ".join(command))
+            button.set_tooltip_text(str(item.get("tooltip", " ".join(command))))
+            command = [os.path.expanduser(command[0]), *command[1:]]
             button.set_property("focus-on-click", False)
 
             def clicked(button, command=command):
@@ -1776,10 +1781,10 @@ class KitKatBar:
 
 def main(argv: list[str] | None = None) -> int:
     # Rename both the kernel comm and argv shown by process monitors.
-    setproctitle("kitkat-statusbar")
+    setproctitle("nirikat-bar")
     # Let the kernel terminate immediately, bypassing PyGObject's SIGINT fallback.
     signal.signal(signal.SIGINT, signal.SIG_DFL)
-    parser = argparse.ArgumentParser(description="KitKat-inspired Wayland status bar")
+    parser = argparse.ArgumentParser(description="NiriKat status bar")
     default_config = Path("/etc/kitkat-statusbar/config.toml")
     if not default_config.is_file():
         default_config = Path(__file__).resolve().parent.parent / "config.toml"

@@ -1,6 +1,6 @@
-# KitKat Status Bar
+# NiriKat
 
-A Python GTK3/layer-shell status bar for Wayland, styled after Android 4.4.2 KitKat. It keeps the Android-like black status strip and dark pull-down shade while exposing the indicators and Niri controls from the existing Waybar setup.
+A KitKat-inspired desktop shell for Niri, built with Python, GTK3 and layer-shell. The status bar provides the pull-down shade, Quick Settings, navigation buttons and a notification daemon. The app drawer and script picker run separately, on demand.
 
 ## Requirements
 
@@ -12,13 +12,39 @@ A Python GTK3/layer-shell status bar for Wayland, styled after Android 4.4.2 Kit
 
 The bar reads battery state and network counters from Linux sysfs/procfs. CPU and RAM display work without external commands. Missing optional services leave the related controls present but inactive or show an unavailable value.
 
-## Run from the checkout
+## Commands
 
-```sh
-python -m kitkat_statusbar.app
+| Installed command | From the checkout | Purpose |
+| --- | --- | --- |
+| `nirikat-bar` | `python -m kitkat_statusbar.app` | Status bar, shade, navigation bar and notification daemon |
+| `nirikat-launcher` | `python -m kitkat_statusbar.launcher` | Fullscreen application drawer |
+| `nirikat-launcher --dmenu` | `python -m kitkat_statusbar.launcher --dmenu` | Pick a line of text from stdin |
+| `nirikat-launcher --power-menu` | `python -m kitkat_statusbar.launcher --power-menu` | Open the power menu |
+| `nirikat-launcher --dismiss-notifications` | `python -m kitkat_statusbar.launcher --dismiss-notifications` | Dismiss notifications currently held by the bar |
+
+Both commands accept `--config /path/to/config.toml`. The `nirikat` package replaces `kitkat-statusbar` and retains `/etc/kitkat-statusbar/config.toml` as the system config path and `kitkat-statusbar` as a compatibility command. Back up any changes to the system TOML before switching packages; if pacman leaves a `.pacsave`, recover those changes from it.
+
+## App drawer and picker
+
+The drawer follows the [Nexus 5 KitKat launcher](https://www.androidpolice.com/2013/11/16/getting-to-know-android-4-4-kitkat-edition-android-gets-cleaner-brighter-more-useful): large icons and labels on translucent, horizontally paged screens with page dots. Type to filter the apps, or browse by touch. Escape or another invocation closes the drawer. It doesn't reserve screen space or run inside the bar process.
+
+To switch your Niri app launcher, replace the existing binding inside `binds`:
+
+```kdl
+Mod+D { spawn "nirikat-launcher"; }
 ```
 
-Use `--config /path/to/config.toml` to select a configuration. The default is the repository's `config.toml`. The package provides `/usr/bin/kitkat-statusbar`.
+The picker takes one entry per line and prints the original selected line to stdout. Escape cancels without printing. `--prompt` sets the search prompt, `--select` preselects a matching entry, and `--with-nth 2` displays only the second tab-delimited field without changing the returned line. For example:
+
+```sh
+cliphist list | nirikat-launcher --dmenu --with-nth 2 | cliphist decode | wl-copy
+```
+
+The picker doesn't execute the chosen text. Opening any NiriKat menu closes the one already open without accepting its selection. Add `--compact` for a centered, scrollable panel instead of fullscreen, and `--toggle` to make repeating the picker shortcut close it without opening a new picker.
+
+## Power menu
+
+`nirikat-launcher --power-menu` opens a compact, centered panel with Monitor off, Suspend, Log out, Reboot, Power off, and Firmware setup. Log out, Reboot, Power off, and Firmware setup ask for confirmation. Cancel and Escape do not run a command. Session and monitor controls use Niri; the remaining power controls use `systemctl`.
 
 ## Interaction
 
@@ -26,7 +52,7 @@ Use `--config /path/to/config.toml` to select a configuration. The default is th
 - The shade dims the full output. On wide displays the panel is right-aligned unless a side swipe says otherwise. Drag up from the bottom handle, swipe up anywhere on the dimmed background or on the panel itself, or press Escape to close it. Swipes that start on a page with scrollable content keep scrolling that page instead.
 - The header’s grid/list button flips between Notifications and Quick Settings; the button to its left clears all notifications and closes the shade. Swipe a notification left or right to dismiss it. Tap Volume or Brightness to show a temporary slider. The volume popup also provides mute.
 - Tap Wi-Fi or Bluetooth to open its manager; hold either tile to toggle the radio. Airplane mode uses NetworkManager's `radio all` and does not change Bluetooth. The Settings tile appears only when a command is configured.
-- The Navigation tile toggles a KitKat-style bottom bar holding the configured Niri action buttons. It reserves space at the bottom like the top bar does and stays up after the shade closes until you toggle it off; it does not edit Niri config.
+- The Navigation tile toggles a KitKat-style bottom bar. The first button (`○`) opens the Power menu; set `navigation.menu_command` to a different argument array to open another menu, or to `[]` to hide the button. The rest are the configured Niri action buttons. The bar reserves space at the bottom and stays up after the shade closes until you toggle it off.
 - The network speed readout hides itself while traffic stays under `features.network_idle_bps` (1024 B/s by default).
 - The active Niri keyboard layout is shown between the network readout and the tray: `EN` for English and `GR` for Greek. Other layouts are hidden. Like the Waybar readout, this is display-only. Disable with `keyboard_layout = false` under `[features]`.
 - The bar hides itself while the focused window is fullscreen on its output and comes back when the window leaves fullscreen. Windowed (fake) fullscreen keeps the bar visible by design. Disable with `hide_in_fullscreen = false` under `[features]`. Requires a running Niri (via `$NIRI_SOCKET`; the connection is made through the compositor's IPC event stream, without polling).
@@ -37,6 +63,8 @@ Use `--config /path/to/config.toml` to select a configuration. The default is th
 The bar can own `org.freedesktop.Notifications` directly. It does not stop or replace a running daemon. To switch from Mako, disable its launch in your session and restart the bar once the notification name is free. To retain Mako instead, set `notifications = false` under `[features]`; in that mode the bar does not show Mako notifications.
 
 The bar tries the supplied app icon, the sender's desktop entry, and the installed app name before falling back to the generic notification icon. Notification cards still give a supplied content image priority.
+
+`nirikat-launcher --dismiss-notifications` asks the existing bar to dismiss the notifications it is currently holding. It opens no window and exits `2` if the NiriKat notification daemon is unavailable, so scripts can fall back to another daemon. New arrivals are not dismissed.
 
 ## Configuration
 
