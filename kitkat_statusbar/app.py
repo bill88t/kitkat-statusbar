@@ -1232,8 +1232,7 @@ class KitKatBar:
         #kitkat-nav-bar.empty-workspace {{ background: alpha(#000, {bar.get('empty_opacity', 0.5)}); }}
         #kitkat-nav-bar label {{ color: #f5f5f5; font-family: {bar.get('font', 'Roboto')}, sans-serif; font-size: 15px; }}
         #kitkat-nav-bar button {{ background: none; border: 0; box-shadow: none; border-radius: 0; min-width: 40px; padding: 3px 8px; }}
-        #kitkat-nav-bar button:focus, #kitkat-nav-bar button:active, #kitkat-nav-bar button:checked {{ background: none; }}
-        #kitkat-nav-bar button:hover {{ background: #262626; }}
+        #kitkat-nav-bar button:focus, #kitkat-nav-bar button:active, #kitkat-nav-bar button:checked, #kitkat-nav-bar button:hover {{ background: none; box-shadow: none; }}
         """
         provider = Gtk.CssProvider()
         provider.load_from_data(css.encode())
