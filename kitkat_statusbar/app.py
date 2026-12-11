@@ -1181,14 +1181,54 @@ class KitKatBar:
             button.set_tooltip_text(str(item.get("tooltip", " ".join(command))))
             command = [os.path.expanduser(command[0]), *command[1:]]
             button.set_property("focus-on-click", False)
+            button.tap_started = 0.0
+            button.tap_timer = 0
+            button.connect("draw", self._draw_nav_tap)
+            button.connect("destroy", self._stop_nav_tap)
 
             def clicked(button, command=command):
+                self._animate_nav_tap(button)
                 self._run_action(button, command)
                 button.set_state_flags(Gtk.StateFlags.NORMAL, True)
 
             self._connect_action(button, "clicked", clicked)
             self.navbar_row.pack_start(button, True, True, 0)
         self.navbar_row.show_all()
+
+    def _animate_nav_tap(self, button) -> None:
+        self._stop_nav_tap(button)
+        button.tap_started = time.monotonic()
+        duration = self.config["navigation"]["tap_animation_ms"] / 1000
+
+        def tick():
+            button.queue_draw()
+            if time.monotonic() - button.tap_started >= duration:
+                button.tap_started = 0.0
+                button.tap_timer = 0
+                return GLib.SOURCE_REMOVE
+            return GLib.SOURCE_CONTINUE
+
+        button.tap_timer = GLib.timeout_add(16, tick)
+        button.queue_draw()
+
+    def _stop_nav_tap(self, button) -> None:
+        if button.tap_timer:
+            GLib.source_remove(button.tap_timer)
+            button.tap_timer = 0
+        button.tap_started = 0.0
+
+    def _draw_nav_tap(self, button, cr) -> bool:
+        if button.tap_started:
+            duration = self.config["navigation"]["tap_animation_ms"] / 1000
+            progress = min(1.0, (time.monotonic() - button.tap_started) / duration)
+            width, height = button.get_allocated_width(), button.get_allocated_height()
+            radius = width * (0.25 + 0.25 * progress)
+            cr.save()
+            cr.set_source_rgba(1, 1, 1, 0.3 * (1 - progress))
+            cr.arc(width / 2, height / 2, radius, 0, 2 * math.pi)
+            cr.fill()
+            cr.restore()
+        return False
 
     def _apply_style(self) -> None:
         bar = self.config.get("bar", {})

@@ -26,7 +26,8 @@ DEFAULT_CONFIG = {
                     "exec": ["~/git/dotfiles/waybar/govfetch.sh"], "interval": 2,
                     "text_map": {"B": "Powersave", "C": "Conservative", "P": "Performance"}}],
     },
-    "navigation": {"buttons": [], "height": 44, "menu_command": ["~/git/dotfiles/special_fuzzel"]},
+    "navigation": {"buttons": [], "height": 44, "tap_animation_ms": 300,
+                   "menu_command": ["~/git/dotfiles/special_fuzzel"]},
     "notifications": {"dismiss_animation_ms": 200, "ticker_ms": 2600, "ticker_animation_ms": 180},
 }
 
@@ -56,6 +57,9 @@ def load_config(path: str | Path) -> dict:
     opacity = config["bar"]["empty_opacity"]
     if type(opacity) not in (int, float) or not 0 <= opacity <= 1:
         raise ValueError("bar.empty_opacity must be between 0 and 1")
+    duration = config["navigation"]["tap_animation_ms"]
+    if type(duration) is not int or not 1 <= duration <= 5000:
+        raise ValueError("navigation.tap_animation_ms must be between 1 and 5000")
     menu_command = config["navigation"]["menu_command"]
     if not isinstance(menu_command, list) or not all(isinstance(arg, str) and arg for arg in menu_command):
         raise ValueError("navigation.menu_command must be an argument array")

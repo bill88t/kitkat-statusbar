@@ -69,6 +69,7 @@ volume_step = 5
 
 [navigation]
 height = 44
+tap_animation_ms = 300
 menu_command = ["~/git/dotfiles/special_fuzzel"]
 
 [[navigation.buttons]]
