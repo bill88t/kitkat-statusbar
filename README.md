@@ -56,7 +56,7 @@ The picker doesn't execute the chosen text. Opening any NiriKat menu closes the 
 - The network speed readout hides itself while traffic stays under `features.network_idle_bps` (1024 B/s by default).
 - The active Niri keyboard layout is shown between the network readout and the tray: `EN` for English and `GR` for Greek. Other layouts are hidden. Like the Waybar readout, this is display-only. Disable with `keyboard_layout = false` under `[features]`.
 - The bar hides itself while the focused window is fullscreen on its output and comes back when the window leaves fullscreen. Windowed (fake) fullscreen keeps the bar visible by design. Disable with `hide_in_fullscreen = false` under `[features]`. Requires a running Niri (via `$NIRI_SOCKET`; the connection is made through the compositor's IPC event stream, without polling).
-- When the active workspace on the bar's output has no windows, its background becomes translucent while icons and text remain opaque. Set `[bar]` `empty_opacity` (0–1, default `0.5`) to adjust it; existing configurations use the default automatically.
+- When the active workspace on the status bar's output has no windows, the status and navigation bar backgrounds become translucent while icons and text remain opaque. Set `[bar]` `empty_opacity` (0–1, default `0.5`) to adjust both; existing configurations use the default automatically.
 - App tray icons are on the right. Incoming notifications briefly replace the unread icons on the left with a ticker. The title and body slide upwards one line at a time (up to five displayed lines), and a newer notification interrupts the current ticker. Dismissible cards remain on the Notifications page until cleared or the bar exits.
 
 ## Notification daemon

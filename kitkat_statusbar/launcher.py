@@ -5,6 +5,7 @@ from pathlib import Path
 import signal
 import subprocess
 import sys
+import threading
 
 import gi
 
@@ -105,8 +106,10 @@ class Drawer:
         self.error.set_no_show_all(True)
         outer.pack_start(self.error, False, False, 0)
         if rows is None:
-            self.apps = sorted((app for app in Gio.AppInfo.get_all() if app.should_show()),
-                               key=lambda app: app.get_display_name().casefold())
+            self.apps = []
+            self._refresh_generation = 0
+            self._closed = False
+            self.window.connect("destroy", self._drawer_destroyed)
             self.stack = Gtk.Stack()
             self.stack.set_transition_type(Gtk.StackTransitionType.SLIDE_LEFT_RIGHT)
             self.stack.set_vexpand(True)
@@ -139,6 +142,37 @@ class Drawer:
         self._refresh()
         self.window.show_all()
         self.entry.grab_focus()
+        if rows is None:
+            GLib.timeout_add(30, self._start_app_loading)
+
+    def _drawer_destroyed(self, *_):
+        self._closed = True
+
+    def _start_app_loading(self):
+        if not self._closed:
+            threading.Thread(target=self._load_apps, daemon=True).start()
+        return False
+
+    def _load_apps(self):
+        try:
+            apps = sorted((app for app in Gio.AppInfo.get_all() if app.should_show()),
+                          key=lambda app: app.get_display_name().casefold())
+        except Exception as error:
+            GLib.idle_add(self._app_load_failed, str(error))
+            return
+        GLib.idle_add(self._apps_loaded, apps)
+
+    def _app_load_failed(self, message):
+        if not self._closed:
+            self.error.set_text(message)
+            self.error.show()
+        return False
+
+    def _apps_loaded(self, apps):
+        if not self._closed:
+            self.apps = apps
+            self._refresh()
+        return False
 
     def _display(self, row):
         if self.nth == 2:
@@ -175,42 +209,54 @@ class Drawer:
             if selected:
                 self.listbox.select_row(selected)
             return
+        self._refresh_generation += 1
+        generation = self._refresh_generation
         self.page = 0
         self.buttons = []
         for child in self.stack.get_children():
             self.stack.remove(child)
         apps = [app for app in self.apps if query in app.get_display_name().casefold()]
-        page_size = _COLUMNS * _ROWS
-        for start in range(0, len(apps), page_size):
-            grid = Gtk.Grid(column_homogeneous=True, row_homogeneous=True)
-            grid.set_hexpand(True)
-            grid.set_vexpand(True)
-            page_buttons = []
-            for index, app in enumerate(apps[start:start + page_size]):
-                button = Gtk.Button()
-                button.get_style_context().add_class("app-button")
-                button.set_tooltip_text(app.get_display_name())
-                box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-                icon = app.get_icon()
-                image = Gtk.Image.new_from_gicon(icon, Gtk.IconSize.DIALOG) if icon else Gtk.Image.new_from_icon_name("application-x-executable", Gtk.IconSize.DIALOG)
-                image.set_pixel_size(64)
-                box.pack_start(image, False, False, 0)
-                label = Gtk.Label(label=app.get_display_name())
-                label.set_ellipsize(Pango.EllipsizeMode.END)
-                label.set_max_width_chars(18)
-                box.pack_start(label, False, False, 0)
-                button.add(box)
-                button.connect("clicked", self._launch, app)
-                button.connect("key-press-event", self._grid_key, len(self.buttons), index)
-                grid.attach(button, index % _COLUMNS, index // _COLUMNS, 1, 1)
-                page_buttons.append(button)
-            # Keep icons in the same slots even on a partial or filtered page.
-            for index in range(len(page_buttons), page_size):
-                grid.attach(Gtk.Box(), index % _COLUMNS, index // _COLUMNS, 1, 1)
-            self.buttons.append(page_buttons)
-            self.stack.add_named(grid, str(len(self.buttons) - 1))
-        self.stack.show_all()
         self._show_page(0)
+        if apps:
+            GLib.idle_add(self._add_app_page, apps, 0, generation)
+
+    def _add_app_page(self, apps, start, generation):
+        if self._closed or generation != self._refresh_generation:
+            return False
+        page_size = _COLUMNS * _ROWS
+        grid = Gtk.Grid(column_homogeneous=True, row_homogeneous=True)
+        grid.set_hexpand(True)
+        grid.set_vexpand(True)
+        page_buttons = []
+        for index, app in enumerate(apps[start:start + page_size]):
+            button = Gtk.Button()
+            button.get_style_context().add_class("app-button")
+            button.set_tooltip_text(app.get_display_name())
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            icon = app.get_icon()
+            image = Gtk.Image.new_from_gicon(icon, Gtk.IconSize.DIALOG) if icon else Gtk.Image.new_from_icon_name("application-x-executable", Gtk.IconSize.DIALOG)
+            image.set_pixel_size(64)
+            box.pack_start(image, False, False, 0)
+            label = Gtk.Label(label=app.get_display_name())
+            label.set_ellipsize(Pango.EllipsizeMode.END)
+            label.set_max_width_chars(18)
+            box.pack_start(label, False, False, 0)
+            button.add(box)
+            button.connect("clicked", self._launch, app)
+            button.connect("key-press-event", self._grid_key, len(self.buttons), index)
+            grid.attach(button, index % _COLUMNS, index // _COLUMNS, 1, 1)
+            page_buttons.append(button)
+        # Keep icons in the same slots even on a partial or filtered page.
+        for index in range(len(page_buttons), page_size):
+            grid.attach(Gtk.Box(), index % _COLUMNS, index // _COLUMNS, 1, 1)
+        self.buttons.append(page_buttons)
+        self.stack.add_named(grid, str(len(self.buttons) - 1))
+        grid.show_all()
+        self._show_page(self.page)
+        start += page_size
+        if start < len(apps):
+            GLib.idle_add(self._add_app_page, apps, start, generation)
+        return False
 
     def _show_page(self, page, focus=False, index=0):
         if not self.buttons:

@@ -1139,6 +1139,9 @@ class KitKatBar:
     def _build_navbar(self) -> None:
         options = self.config.get("navigation", {})
         self.navbar = Gtk.Window(type=Gtk.WindowType.TOPLEVEL)
+        visual = self.navbar.get_screen().get_rgba_visual()
+        if visual is not None:
+            self.navbar.set_visual(visual)
         self.navbar.set_decorated(False)
         self.navbar.set_resizable(False)
         self.navbar.set_skip_taskbar_hint(True)
@@ -1226,6 +1229,7 @@ class KitKatBar:
         # KitKat-style bottom navigation bar
         css += f"""
         #kitkat-nav-bar {{ background: #000; }}
+        #kitkat-nav-bar.empty-workspace {{ background: alpha(#000, {bar.get('empty_opacity', 0.5)}); }}
         #kitkat-nav-bar label {{ color: #f5f5f5; font-family: {bar.get('font', 'Roboto')}, sans-serif; font-size: 15px; }}
         #kitkat-nav-bar button {{ background: none; border: 0; box-shadow: none; border-radius: 0; min-width: 40px; padding: 3px 8px; }}
         #kitkat-nav-bar button:focus, #kitkat-nav-bar button:active, #kitkat-nav-bar button:checked {{ background: none; }}
@@ -1518,11 +1522,12 @@ class KitKatBar:
 
     def _set_empty_workspace(self, empty: bool) -> None:
         logging.getLogger(__name__).debug("empty-workspace: applying translucent background=%s", empty)
-        context = self.bar.get_style_context()
-        if empty:
-            context.add_class("empty-workspace")
-        else:
-            context.remove_class("empty-workspace")
+        for window in (self.bar, self.navbar):
+            context = window.get_style_context()
+            if empty:
+                context.add_class("empty-workspace")
+            else:
+                context.remove_class("empty-workspace")
 
     def _set_fullscreen_hidden(self, fullscreen: bool) -> None:
         if not self.config["features"].get("hide_in_fullscreen", True):
