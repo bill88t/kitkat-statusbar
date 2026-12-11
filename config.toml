@@ -3,6 +3,8 @@ height = 32
 font = "Roboto"
 font_size = 15
 background = "#000000"
+# Background opacity when this output's active workspace has no windows.
+empty_opacity = 0.5
 foreground = "#f5f5f5"
 accent = "#33b5e5"
 

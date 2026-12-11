@@ -4,7 +4,7 @@ from pathlib import Path
 import tomllib
 
 DEFAULT_CONFIG = {
-    "bar": {"height": 32, "font": "Roboto", "font_size": 15},
+    "bar": {"height": 32, "font": "Roboto", "font_size": 15, "empty_opacity": 0.5},
     "features": {
         "tray": True,
         "battery": True,
@@ -53,6 +53,9 @@ def load_config(path: str | Path) -> dict:
     height = config["bar"]["height"]
     if not isinstance(height, int) or isinstance(height, bool) or height <= 0:
         raise ValueError("bar.height must be a positive integer")
+    opacity = config["bar"]["empty_opacity"]
+    if type(opacity) not in (int, float) or not 0 <= opacity <= 1:
+        raise ValueError("bar.empty_opacity must be between 0 and 1")
     menu_command = config["navigation"]["menu_command"]
     if not isinstance(menu_command, list) or not all(isinstance(arg, str) and arg for arg in menu_command):
         raise ValueError("navigation.menu_command must be an argument array")

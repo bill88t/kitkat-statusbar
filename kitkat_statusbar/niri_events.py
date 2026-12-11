@@ -7,6 +7,7 @@ a fullscreen window's tile covers the whole logical size of its output.
 """
 
 import json
+import logging
 import os
 import socket
 import threading
@@ -18,7 +19,6 @@ from gi.repository import GLib
 _IGNORED_EVENTS = frozenset(
     {
         "WorkspaceUrgencyChanged",
-        "WorkspaceActivated",
         "WorkspaceActiveWindowChanged",
         "WindowFocusTimestampChanged",
         "WindowUrgencyChanged",
@@ -39,8 +39,14 @@ _SIZE_SLACK = 1.0
 class NiriFullscreenMonitor:
     """Calls back with True/False as the focused window becomes fullscreen."""
 
-    def __init__(self, callback) -> None:
+    def __init__(self, callback, empty_callback=None, output_callback=None) -> None:
         self._callback = callback
+        self._empty_callback = empty_callback
+        self._output_callback = output_callback
+        self._empty = None
+        self._have_windows = False
+        self._have_workspaces = False
+        self.output_geometries = {}
         self._watch = 0
         self._sock = None
         self._buf = b""
@@ -141,8 +147,16 @@ class NiriFullscreenMonitor:
         changed = True
         if name == "WorkspacesChanged":
             self.workspaces = {ws["id"]: ws for ws in payload["workspaces"]}
+            self._have_workspaces = True
+        elif name == "WorkspaceActivated":
+            workspace = self.workspaces.get(payload["id"])
+            if workspace is not None:
+                for ws in self.workspaces.values():
+                    if ws.get("output") == workspace.get("output"):
+                        ws["is_active"] = ws["id"] == workspace["id"]
         elif name == "WindowsChanged":
             self.windows = {win["id"]: win for win in payload["windows"]}
+            self._have_windows = True
         elif name == "WindowOpenedOrChanged":
             window = payload["window"]
             self.windows[window["id"]] = window
@@ -181,10 +195,10 @@ class NiriFullscreenMonitor:
         threading.Thread(target=worker, daemon=True).start()
         return True  # keep the timer
 
-    def _fetch_windows(self) -> list[dict]:
+    def _fetch_windows(self):
         address = os.environ.get("NIRI_SOCKET")
         if not address:
-            return []
+            return None
         try:
             probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             probe.connect(address)
@@ -193,17 +207,18 @@ class NiriFullscreenMonitor:
             while b"\n" not in data:
                 chunk = probe.recv(65536)
                 if not chunk:
-                    return []
+                    return None
                 data += chunk
             probe.close()
             reply = json.loads(data.split(b"\n", 1)[0])
-            return reply.get("Ok", {}).get("Windows", [])
+            return reply.get("Ok", {}).get("Windows")
         except (OSError, ValueError):
-            return []
+            return None
 
     def _apply_windows(self, windows) -> bool:
-        if not windows:
+        if windows is None:
             return False  # niri unreachable; keep the last known state
+        self._have_windows = True
         self.windows = {win["id"]: win for win in windows}
         self._recompute()
         return False  # GLib.idle_add one-shot
@@ -212,16 +227,17 @@ class NiriFullscreenMonitor:
         """Fetch output logical sizes on a thread; idle_adds the update."""
 
         def worker() -> None:
-            sizes = self._fetch_output_sizes()
-            GLib.idle_add(self._apply_output_sizes, sizes)
+            outputs = self._fetch_output_sizes()
+            GLib.idle_add(self._apply_output_sizes, outputs)
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def _fetch_output_sizes(self) -> dict[str, tuple[float, float]]:
+    def _fetch_output_sizes(self):
         address = os.environ.get("NIRI_SOCKET")
         if not address:
-            return {}
-        sizes: dict[str, tuple[float, float]] = {}
+            return None
+        sizes = {}
+        geometries = {}
         try:
             probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             probe.connect(address)
@@ -230,25 +246,41 @@ class NiriFullscreenMonitor:
             while b"\n" not in data:
                 chunk = probe.recv(65536)
                 if not chunk:
-                    return sizes
+                    return None
                 data += chunk
             probe.close()
             reply = json.loads(data.split(b"\n", 1)[0])
             outputs = reply.get("Ok", {}).get("Outputs", {})
         except (OSError, ValueError):
-            return sizes
+            return None
         for output in outputs.values():
             logical = output.get("logical")
             if logical:
                 sizes[output["name"]] = (float(logical["width"]), float(logical["height"]))
-        return sizes
+                geometries[output["name"]] = (logical["x"], logical["y"], logical["width"], logical["height"])
+        return sizes, geometries
 
-    def _apply_output_sizes(self, sizes) -> bool:
-        self.output_sizes = sizes
+    def _apply_output_sizes(self, outputs) -> bool:
+        if outputs:
+            self.output_sizes, self.output_geometries = outputs
         self._recompute()
         return False  # GLib.idle_add one-shot
 
     def _recompute(self) -> None:
+        if self._empty_callback and self._output_callback and self._have_windows and self._have_workspaces:
+            output = self._output_callback(self.output_geometries)
+            workspace = next((ws for ws in self.workspaces.values()
+                              if output is not None and ws.get("output") == output and ws.get("is_active")), None)
+            logging.getLogger(__name__).debug(
+                "empty-workspace: output=%s geometries=%s active_workspace=%s window_workspaces=%s",
+                output, self.output_geometries, workspace,
+                [window.get("workspace_id") for window in self.windows.values()],
+            )
+            if workspace is not None:
+                empty = not any(w.get("workspace_id") == workspace["id"] for w in self.windows.values())
+                if empty != self._empty:
+                    self._empty = empty
+                    GLib.idle_add(self._empty_callback, empty)
         fullscreen = False
         focused = next((w for w in self.windows.values() if w.get("is_focused")), None)
         if focused is not None:

@@ -141,6 +141,9 @@ class KitKatBar:
         self.audio_muted = False
 
         self.bar = Gtk.Window(type=Gtk.WindowType.TOPLEVEL)
+        visual = self.bar.get_screen().get_rgba_visual()
+        if visual is not None:
+            self.bar.set_visual(visual)
         self.bar.set_decorated(False)
         self.bar.set_resizable(False)
         self.bar.set_type_hint(Gdk.WindowTypeHint.DOCK)
@@ -232,11 +235,13 @@ class KitKatBar:
             NotificationDaemon(self._notifications_changed) if config["features"]["notifications"] else None
         )
         self.bar.connect("destroy", self._close_notifications)
-        self.fs_monitor = None
         self.fs_hidden = False
-        if config["features"].get("hide_in_fullscreen", True):
-            self.fs_monitor = NiriFullscreenMonitor(self._set_fullscreen_hidden)
-            self.bar.connect("destroy", self._stop_fullscreen_monitor)
+        self._bar_output_name = None
+        self.fs_monitor = NiriFullscreenMonitor(
+            self._set_fullscreen_hidden, self._set_empty_workspace, self._bar_output,
+        )
+        self.bar.connect("map-event", self._bar_mapped)
+        self.bar.connect("destroy", self._stop_fullscreen_monitor)
         self._apply_style()
 
         self.bar.show_all()
@@ -1187,6 +1192,7 @@ class KitKatBar:
         shade = self.config.get("shade", {})
         css = f"""
         window#kitkat-status-bar {{ background: {bar.get('background', '#000000')}; color: {bar.get('foreground', '#f5f5f5')}; }}
+        window#kitkat-status-bar.empty-workspace {{ background: alpha({bar.get('background', '#000000')}, {bar.get('empty_opacity', 0.5)}); }}
         window#kitkat-notification-shade, #kitkat-notification-shade layout {{ background: transparent; color: #f5f5f5; }}
         #kitkat-notification-shade .shade-scrim {{ background: rgba(0, 0, 0, 0.62); }}
         #kitkat-notification-shade .shade-panel {{ background: {shade.get('background', '#121212')}; }}
@@ -1486,11 +1492,41 @@ class KitKatBar:
             self.shade_panel.size_allocate(rect)
 
     def _monitors_changed(self, *_args) -> None:
+        if self.fs_monitor is not None:
+            self.fs_monitor.refresh_outputs()
         if self.shade.get_mapped():
             self.shade_layout.queue_resize()
             self._place_panel()
 
+    def _bar_output(self, geometries):
+        window = self.bar.get_window()
+        monitor = self.bar.get_display().get_monitor_at_window(window) if window is not None else None
+        if monitor is not None:
+            geometry = monitor.get_geometry()
+            rect = (geometry.x, geometry.y, geometry.width, geometry.height)
+            matches = [name for name, value in geometries.items()
+                       if all(abs(a - b) <= 1 for a, b in zip(value, rect))]
+            exact = next((name for name in matches if geometries[name] == rect), None)
+            self._bar_output_name = exact if exact is not None else matches[0] if len(matches) == 1 else None
+            logging.getLogger(__name__).debug("empty-workspace: bar monitor geometry=%s matched=%s", rect, self._bar_output_name)
+        return self._bar_output_name
+
+    def _bar_mapped(self, *_args):
+        if self.fs_monitor is not None:
+            self.fs_monitor._recompute()
+        return False
+
+    def _set_empty_workspace(self, empty: bool) -> None:
+        logging.getLogger(__name__).debug("empty-workspace: applying translucent background=%s", empty)
+        context = self.bar.get_style_context()
+        if empty:
+            context.add_class("empty-workspace")
+        else:
+            context.remove_class("empty-workspace")
+
     def _set_fullscreen_hidden(self, fullscreen: bool) -> None:
+        if not self.config["features"].get("hide_in_fullscreen", True):
+            return
         if fullscreen == self.fs_hidden:
             return
         self.fs_hidden = fullscreen
