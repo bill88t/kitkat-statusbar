@@ -1,6 +1,6 @@
 # Maintainer: Bill Sideris <bill88t@feline.gr>
 pkgname=nirikat
-pkgver=0.3.0
+pkgver="r$(git -C "${startdir:-.}" rev-list --count HEAD).g$(git -C "${startdir:-.}" rev-parse --short HEAD)"
 pkgrel=1
 pkgdesc="Android KitKat-inspired status bar, notifications and app launcher for Niri"
 arch=('any')

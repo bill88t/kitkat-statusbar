@@ -182,7 +182,7 @@ class NotificationDaemon:
             case "GetCapabilities":
                 invocation.return_value(GLib.Variant("(as)", (["actions", "body", "persistence"],)))
             case "GetServerInformation":
-                invocation.return_value(GLib.Variant("(ssss)", ("NiriKat", "NiriKat", "0.3.0", "1.2")))
+                invocation.return_value(GLib.Variant("(ssss)", ("NiriKat", "NiriKat", "unknown", "1.2")))
             case "Notify":
                 app, replaces, icon, summary, body, actions, hints, _timeout = parameters.unpack()
                 identifier = replaces if replaces in self.items else next(self.ids)
