@@ -67,7 +67,7 @@ volume_step = 5
 
 [navigation]
 height = 44
-menu_command = ["nirikat-launcher", "--power-menu"]
+menu_command = ["~/git/dotfiles/special_fuzzel"]
 
 [[navigation.buttons]]
 label = "◀"

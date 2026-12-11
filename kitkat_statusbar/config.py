@@ -26,7 +26,7 @@ DEFAULT_CONFIG = {
                     "exec": ["~/git/dotfiles/waybar/govfetch.sh"], "interval": 2,
                     "text_map": {"B": "Powersave", "C": "Conservative", "P": "Performance"}}],
     },
-    "navigation": {"buttons": [], "height": 44, "menu_command": ["nirikat-launcher", "--power-menu"]},
+    "navigation": {"buttons": [], "height": 44, "menu_command": ["~/git/dotfiles/special_fuzzel"]},
     "notifications": {"dismiss_animation_ms": 200, "ticker_ms": 2600, "ticker_animation_ms": 180},
 }
 
