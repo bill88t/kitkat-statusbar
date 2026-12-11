@@ -1,6 +1,6 @@
 # Maintainer: Bill Sideris <bill88t@feline.gr>
 pkgname=kitkat-statusbar
-pkgver=0.2.0
+pkgver=0.3.0
 pkgrel=1
 pkgdesc="Android KitKat-inspired GTK3 Wayland status bar"
 arch=('any')

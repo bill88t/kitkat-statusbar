@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import argparse
-from collections import deque
 from datetime import datetime
 import getpass
 import logging
 import json
+import os
 import pwd
 import math
 import re
@@ -22,18 +22,20 @@ from setproctitle import setproctitle
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 gi.require_version("GdkPixbuf", "2.0")
+gi.require_version("Gio", "2.0")
 gi.require_version("Pango", "1.0")
 gi.require_version("GtkLayerShell", "0.1")
 gi.require_foreign("cairo")
 import cairo
-from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, GtkLayerShell, Pango
+from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk, GtkLayerShell, Pango
 
 from .config import load_config
 from .metrics import NetworkRateSampler, format_rate
 from .interactions import is_pull_down, is_pull_up, should_sync_volume_readback
 from .niri_events import NiriFullscreenMonitor
-from .notifications import NotificationDaemon
+from .notifications import Notification, NotificationDaemon, notification_gicons
 from .radios import BLUETOOTH_QUERY, NETWORK_QUERY, bluetooth_state, network_radio_states, run_radio
+from .ticker import NotificationTicker
 from .tray import StatusNotifierTray
 
 
@@ -129,9 +131,7 @@ class KitKatBar:
         self.volume_adjusting = False
         self.popup_timer = 0
         self.active_popup = None
-        self.ticker_queue = deque()
         self.ticker_id = None
-        self.ticker_timer = 0
         self.notification_layout_timer = 0
         self._relayout_passes = 0
         self._input_sources = {}
@@ -159,11 +159,10 @@ class KitKatBar:
         self.notification_icons = Gtk.Box(spacing=4)
         ticker = Gtk.Box(spacing=4)
         self.ticker_icon = Gtk.Box()
-        self.ticker_text = self._label("")
-        self.ticker_text.set_single_line_mode(True)
-        self.ticker_text.set_ellipsize(Pango.EllipsizeMode.END)
+        options = config["notifications"]
+        self.ticker = NotificationTicker(options["ticker_ms"], options["ticker_animation_ms"], self._stop_ticker)
         ticker.pack_start(self.ticker_icon, False, False, 0)
-        ticker.pack_start(self.ticker_text, True, True, 0)
+        ticker.pack_start(self.ticker, True, True, 0)
         self.notification_strip.add_named(self.notification_icons, "icons")
         self.notification_strip.add_named(ticker, "ticker")
         self.row.pack_start(self.notification_strip, True, True, 0)
@@ -174,7 +173,7 @@ class KitKatBar:
         self.row.pack_end(self.clock_label, False, False, 0)
         self.row.pack_end(self.battery_icon, False, False, 0)
         if config["features"]["tray"]:
-            # Tray sits between the network activity and the battery, framed
+            # Tray sits to the left of the battery, framed
             # by separators; the separators hide while the tray is empty.
             tray = StatusNotifierTray()
             self.tray = tray
@@ -191,6 +190,13 @@ class KitKatBar:
             tray.connect("remove", lambda *_: self._update_tray_separators())
             self._update_tray_separators()
             self.row.pack_end(tray_group, False, False, 0)
+        self.language_label = None
+        self._language_pending = False
+        if config["features"].get("keyboard_layout", True) and os.environ.get("NIRI_SOCKET"):
+            self.language_label = self._label("")
+            self.language_label.set_no_show_all(True)
+            self.row.pack_end(self.language_label, False, False, 0)
+            self.bar.connect("destroy", self._close_language)
         self.row.pack_end(self.network_label, False, False, 0)
         self.shade_progress = 0.0
         self.slide_timer = 0
@@ -243,6 +249,33 @@ class KitKatBar:
     def _update_tray_separators(self) -> None:
         for separator in getattr(self, "tray_separators", []):
             separator.set_visible(self.tray.get_children() != [])
+
+    def _refresh_language(self) -> None:
+        if self.language_label is not None and not self._language_pending:
+            self._language_pending = True
+            run_radio(("niri", "msg", "--json", "keyboard-layouts"), self._language_readback)
+
+    def _language_readback(self, output: str | None) -> None:
+        self._language_pending = False
+        if self.language_label is None:
+            return
+        label = ""
+        if output:
+            try:
+                layouts = json.loads(output)
+                name = layouts["names"][layouts["current_idx"]]
+                if "English" in name:
+                    label = "EN"
+                elif "Greek" in name:
+                    label = "GR"
+            except (ValueError, KeyError, TypeError, IndexError):
+                pass
+        self.language_label.set_text(label)
+        self.language_label.set_visible(bool(label))
+        self.network_label.set_margin_end(3 if label else 0)
+
+    def _close_language(self, _bar: Gtk.Window) -> None:
+        self.language_label = None
 
     @staticmethod
     def _layer(window: Gtk.Window, layer: GtkLayerShell.Layer, exclusive: bool) -> None:
@@ -750,17 +783,24 @@ class KitKatBar:
 
         run_radio((*command, "on" if desired else "off"), done)
 
-    @staticmethod
-    def _notification_image(icon: str, size: int) -> Gtk.Image:
-        if icon.startswith("/"):
-            try:
-                return Gtk.Image.new_from_pixbuf(GdkPixbuf.Pixbuf.new_from_file_at_scale(icon, size, size, True))
-            except GLib.Error:
-                icon = ""
+    def _notification_image(self, item: Notification, size: int, *, prefer_image: bool = False) -> Gtk.Image:
         theme = Gtk.IconTheme.get_default()
-        if not icon or not theme.has_icon(icon):
-            icon = "dialog-information-symbolic"
-        image = Gtk.Image.new_from_icon_name(icon, Gtk.IconSize.MENU)
+        scale = self.bar.get_scale_factor()
+        lookup_flags = Gtk.IconLookupFlags.FORCE_SIZE | Gtk.IconLookupFlags.USE_BUILTIN
+        for icon in notification_gicons(item, prefer_image=prefer_image):
+            if isinstance(icon, Gio.FileIcon):
+                path = icon.get_file().get_path()
+                try:
+                    if path is not None and Path(path).is_file():
+                        pixbuf = GdkPixbuf.Pixbuf.new_from_file_at_scale(path, size, size, True)
+                        return Gtk.Image.new_from_pixbuf(pixbuf)
+                except (GLib.Error, OSError):
+                    continue
+            elif theme.lookup_by_gicon_for_scale(icon, size, scale, lookup_flags) is not None:
+                image = Gtk.Image.new_from_gicon(icon, Gtk.IconSize.MENU)
+                image.set_pixel_size(size)
+                return image
+        image = Gtk.Image.new_from_icon_name("dialog-information-symbolic", Gtk.IconSize.MENU)
         image.set_pixel_size(size)
         return image
 
@@ -963,7 +1003,7 @@ class KitKatBar:
         options = self.config.get("notifications", {})
         limit = options.get("max_icons", 8)
         for item in items[:limit]:
-            icon = self._notification_image(item.icon, 16)
+            icon = self._notification_image(item, 16)
             icon.set_tooltip_text(item.summary or item.app)
             self.notification_icons.pack_start(icon, False, False, 0)
         if len(items) > limit:
@@ -988,7 +1028,7 @@ class KitKatBar:
             row.add(touch_area)
             touch_area.add(card)
             card.get_style_context().add_class("shade-row")
-            card.pack_start(self._notification_image(item.image or item.icon, 36), False, False, 0)
+            card.pack_start(self._notification_image(item, 36, prefer_image=True), False, False, 0)
             text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
             title = self._label(item.summary or item.app, "notification-title")
             title.set_ellipsize(Pango.EllipsizeMode.END)
@@ -1028,44 +1068,27 @@ class KitKatBar:
             # resize propagation. Give the list one or more fresh passes.
             self.notification_layout_timer = GLib.timeout_add(16, self._relayout_notification_rows)
 
-        if identifier is not None and not self.shown and options.get("ticker_ms", 2600) > 0:
-            if identifier not in self.ticker_queue:
-                self.ticker_queue.append(identifier)
-        if self.ticker_id not in daemon.items:
-            self._advance_ticker()
-
-    def _advance_ticker(self) -> None:
-        if self.ticker_timer:
-            GLib.source_remove(self.ticker_timer)
-            self.ticker_timer = 0
-        self.ticker_id = None
-        daemon = self.notification_daemon
-        while self.ticker_queue and daemon is not None and not self.shown:
-            identifier = self.ticker_queue.popleft()
-            item = daemon.items.get(identifier)
-            if item is None:
-                continue
-            self.ticker_id = identifier
+        item = daemon.items.get(identifier) if identifier is not None else None
+        if item is not None and not self.shown and self.bar.get_mapped() and self.ticker.hold_ms > 0:
+            self.ticker_id = item.id
             for child in self.ticker_icon.get_children():
                 child.destroy()
-            self.ticker_icon.add(self._notification_image(item.icon, 16))
+            self.ticker_icon.add(self._notification_image(item, 16))
             self.ticker_icon.show_all()
-            text = ": ".join(part for part in (item.summary or item.app, item.body) if part)
-            self.ticker_text.set_text(" ".join(text.split()))
+            message = "\n".join(part for part in (item.summary or item.app, item.body) if part)
             self.notification_strip.set_visible_child_name("ticker")
-            interval = self.config.get("notifications", {}).get("ticker_ms", 2600)
-            self.ticker_timer = GLib.timeout_add(interval, self._ticker_elapsed)
-            return
+            if not self.ticker.play(message):
+                self._stop_ticker()
+        elif self.ticker_id is not None and self.ticker_id not in daemon.items:
+            self._stop_ticker()
+
+    def _stop_ticker(self) -> None:
+        self.ticker.stop()
+        self.ticker_id = None
         self.notification_strip.set_visible_child_name("icons")
 
-    def _ticker_elapsed(self) -> bool:
-        self.ticker_timer = 0
-        self._advance_ticker()
-        return GLib.SOURCE_REMOVE
-
     def _close_notifications(self, _bar: Gtk.Window) -> None:
-        if self.ticker_timer:
-            GLib.source_remove(self.ticker_timer)
+        self.ticker.stop()
         if self.notification_daemon is not None:
             self.notification_daemon.close()
 
@@ -1122,10 +1145,17 @@ class KitKatBar:
         GtkLayerShell.set_keyboard_mode(self.navbar, GtkLayerShell.KeyboardMode.NONE)
         for edge in (GtkLayerShell.Edge.BOTTOM, GtkLayerShell.Edge.LEFT, GtkLayerShell.Edge.RIGHT):
             GtkLayerShell.set_anchor(self.navbar, edge, True)
+        # Fractional output scaling can leave the logical bottom edge a
+        # physical pixel short. Bleed one logical pixel past that edge.
+        # The compositor subtracts the bottom margin from the auto zone,
+        # keeping the reserved height and the buttons in their original place.
+        edge_bleed = 1
+        GtkLayerShell.set_margin(self.navbar, GtkLayerShell.Edge.BOTTOM, -edge_bleed)
         GtkLayerShell.auto_exclusive_zone_enable(self.navbar)
         self.navbar_row = Gtk.Box()
+        self.navbar_row.set_margin_bottom(edge_bleed)
         self.navbar.add(self.navbar_row)
-        self.navbar.set_size_request(-1, options.get("height", 56))
+        self.navbar.set_size_request(-1, options.get("height", 44) + edge_bleed)
         self._populate_navigation()
 
     def _populate_navigation(self) -> None:
@@ -1155,7 +1185,7 @@ class KitKatBar:
         window#kitkat-notification-shade, #kitkat-notification-shade layout {{ background: transparent; color: #f5f5f5; }}
         #kitkat-notification-shade .shade-scrim {{ background: rgba(0, 0, 0, 0.62); }}
         #kitkat-notification-shade .shade-panel {{ background: {shade.get('background', '#121212')}; }}
-        #kitkat-status-bar label {{ color: {bar.get('foreground', '#f5f5f5')}; font-family: {bar.get('font', 'Roboto')}, sans-serif; font-size: {bar.get('font_size', 11)}px; }}
+        #kitkat-status-bar label, #kitkat-status-bar .ticker-text {{ color: {bar.get('foreground', '#f5f5f5')}; font-family: {bar.get('font', 'Roboto')}, sans-serif; font-size: {bar.get('font_size', 11)}px; }}
         #kitkat-status-bar button, #kitkat-notification-shade .shade-header button {{
             background: none; box-shadow: none; border: 0; border-radius: 0;
             padding: 0; margin: 0; min-height: 0; min-width: 16px; color: #fff;
@@ -1199,6 +1229,7 @@ class KitKatBar:
         logger.debug("status refresh started (shade_shown=%s)", self.shown)
         now = datetime.now()
         self.clock_label.set_text(now.strftime("%H:%M"))
+        self._refresh_language()
         self.time_label.set_text(now.strftime("%H:%M"))
         self.date_label.set_text(now.strftime("%A\n%d %B %Y").upper())
         interface, down, up = _network_bytes()
@@ -1459,6 +1490,7 @@ class KitKatBar:
             return
         self.fs_hidden = fullscreen
         if fullscreen:
+            self._stop_ticker()
             self.bar.hide()
         else:
             self.bar.show_all()
@@ -1622,8 +1654,7 @@ class KitKatBar:
 
     def _show_shade(self, page: str = "notifications", animate: bool = True, side: str | None = None) -> None:
         self.shown = True
-        self.ticker_queue.clear()
-        self._advance_ticker()
+        self._stop_ticker()
         if side is not None and side != self._panel_side:
             self._panel_side = side
             self._panel_position = None

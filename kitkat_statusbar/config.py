@@ -9,6 +9,7 @@ DEFAULT_CONFIG = {
         "tray": True,
         "battery": True,
         "network_speed": True,
+        "keyboard_layout": True,
         "network_idle_bps": 1024,
         "cpu": True,
         "memory": True,
@@ -26,7 +27,7 @@ DEFAULT_CONFIG = {
                     "text_map": {"B": "Powersave", "C": "Conservative", "P": "Performance"}}],
     },
     "navigation": {"buttons": [], "height": 44},
-    "notifications": {"dismiss_animation_ms": 200},
+    "notifications": {"dismiss_animation_ms": 200, "ticker_ms": 2600, "ticker_animation_ms": 180},
 }
 
 
@@ -55,6 +56,10 @@ def load_config(path: str | Path) -> dict:
     timeout = config["shade"]["interaction_timeout_ms"]
     if type(timeout) is not int or not 1 <= timeout <= 5000:
         raise ValueError("shade.interaction_timeout_ms must be between 1 and 5000")
+    for key in ("ticker_ms", "ticker_animation_ms"):
+        duration = config["notifications"][key]
+        if type(duration) is not int or not 0 <= duration <= 2**31 - 1:
+            raise ValueError(f"notifications.{key} must be a nonnegative millisecond integer")
     options = config["quick_settings"]
     custom = options["custom"]
     if not isinstance(custom, list):

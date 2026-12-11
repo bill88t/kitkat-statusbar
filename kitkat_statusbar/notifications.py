@@ -13,6 +13,15 @@ import gi
 gi.require_version("Gio", "2.0")
 from gi.repository import Gio, GLib
 
+try:
+    gi.require_version("GioUnix", "2.0")
+    from gi.repository import GioUnix
+except (ImportError, ValueError):
+    _DesktopAppInfo = getattr(Gio, "DesktopAppInfo", None)
+else:
+    # DesktopAppInfo moved from Gio to GioUnix in newer GLib versions.
+    _DesktopAppInfo = GioUnix.DesktopAppInfo
+
 NAME = "org.freedesktop.Notifications"
 PATH = "/org/freedesktop/Notifications"
 BUS = "org.freedesktop.DBus"
@@ -43,6 +52,75 @@ class Notification:
     image: str
     actions: tuple[tuple[str, str], ...]
     received: datetime
+    desktop_entry: str = ""
+
+
+def _icon_from_string(value):
+    """Convert a local file or a conservative theme name to a GIcon."""
+    if not isinstance(value, str) or not value or len(value) > 1024:
+        return None
+    if value.startswith("/"):
+        return Gio.FileIcon.new(Gio.File.new_for_path(value))
+    if value.startswith("file://"):
+        file = Gio.File.new_for_uri(value)
+        if file.get_path() is not None:
+            return Gio.FileIcon.new(file)
+        return None
+    if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]*", value):
+        return Gio.ThemedIcon.new(value)
+    return None
+
+
+def _desktop_entry_id(value):
+    """Accept only a bounded desktop-file ID, never a path or URI."""
+    if not isinstance(value, str) or len(value) > 255:
+        return ""
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]*", value):
+        return ""
+    identifier = value if value.endswith(".desktop") else value + ".desktop"
+    return identifier if len(identifier) <= 255 else ""
+
+
+def notification_gicons(item: Notification, *, prefer_image: bool = False):
+    """Yield icon candidates in priority order; callers check availability.
+
+    Call outside the D-Bus method handler: desktop application lookup may do I/O.
+    Only the shade requests the rich notification image ahead of the app icon.
+    """
+    if prefer_image:
+        icon = _icon_from_string(item.image)
+        if icon is not None:
+            yield icon
+    icon = _icon_from_string(item.icon)
+    if icon is not None:
+        yield icon
+
+    desktop_id = item.desktop_entry
+    if desktop_id and _DesktopAppInfo is not None:
+        info = _DesktopAppInfo.new(desktop_id)
+        if info is not None:
+            icon = info.get_icon()
+            if icon is not None:
+                yield icon
+
+    app = item.app.strip()
+    if not app or len(app) > 256:
+        return
+    # Match exact application names or desktop IDs, never substrings: unrelated
+    # applications can otherwise acquire each other's icons.
+    app_key = app.casefold()
+    for info in Gio.AppInfo.get_all():
+        identifier = info.get_id() or ""
+        stem = identifier[:-8] if identifier.endswith(".desktop") else identifier
+        if app_key not in (info.get_name().casefold(), stem.casefold()):
+            continue
+        icon = info.get_icon()
+        if icon is not None:
+            yield icon
+
+    icon = _icon_from_string(app)
+    if icon is not None and not app.startswith(("/", "file://")):
+        yield icon
 
 
 class NotificationDaemon:
@@ -81,11 +159,12 @@ class NotificationDaemon:
                 app, replaces, icon, summary, body, actions, hints, _timeout = parameters.unpack()
                 identifier = replaces if replaces in self.items else next(self.ids)
                 image = hints.get("image-path", hints.get("image_path", ""))
+                desktop_entry = _desktop_entry_id(hints.get("desktop-entry", ""))
                 self.items[identifier] = Notification(
                     identifier, app[:256], icon[:1024], summary[:1024],
                     unescape(re.sub(r"</?(?:b|i|u|a)(?:\s[^>]*)?>", "", body))[:8192],
                     image[:1024] if isinstance(image, str) else "",
-                    tuple(zip(actions[::2], actions[1::2]))[:8], datetime.now(),
+                    tuple(zip(actions[::2], actions[1::2]))[:8], datetime.now(), desktop_entry,
                 )
                 invocation.return_value(GLib.Variant("(u)", (identifier,)))
                 # Reply first, rebuild later - returning inside dispatch

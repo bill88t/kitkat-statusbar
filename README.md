@@ -8,7 +8,7 @@ A Python GTK3/layer-shell status bar for Wayland, styled after Android 4.4.2 Kit
 - GTK3, PyGObject, Pycairo, gtk-layer-shell. The bar hosts the `org.kde.StatusNotifierWatcher` D-Bus service itself for application tray icons (no external tray watcher needed; if another program already owns the watcher, the bar uses that one).
 - `wpctl` for PipeWire volume control
 - `brightnessctl` and a supported backlight for brightness control
-- Niri is only required for the default navigation buttons
+- Niri is required for the default navigation buttons, the keyboard layout indicator and fullscreen hiding.
 
 The bar reads battery state and network counters from Linux sysfs/procfs. CPU and RAM display work without external commands. Missing optional services leave the related controls present but inactive or show an unavailable value.
 
@@ -28,18 +28,21 @@ Use `--config /path/to/config.toml` to select a configuration. The default is th
 - Tap Wi-Fi or Bluetooth to open its manager; hold either tile to toggle the radio. Airplane mode uses NetworkManager's `radio all` and does not change Bluetooth. The Settings tile appears only when a command is configured.
 - The Navigation tile toggles a KitKat-style bottom bar holding the configured Niri action buttons. It reserves space at the bottom like the top bar does and stays up after the shade closes until you toggle it off; it does not edit Niri config.
 - The network speed readout hides itself while traffic stays under `features.network_idle_bps` (1024 B/s by default).
+- The active Niri keyboard layout is shown between the network readout and the tray: `EN` for English and `GR` for Greek. Other layouts are hidden. Like the Waybar readout, this is display-only. Disable with `keyboard_layout = false` under `[features]`.
 - The bar hides itself while the focused window is fullscreen on its output and comes back when the window leaves fullscreen. Windowed (fake) fullscreen keeps the bar visible by design. Disable with `hide_in_fullscreen = false` under `[features]`. Requires a running Niri (via `$NIRI_SOCKET`; the connection is made through the compositor's IPC event stream, without polling).
-- App tray icons are on the right. Incoming notifications briefly replace the unread icons on the left with a one-line ticker. Dismissible cards remain on the Notifications page until cleared or the bar exits.
+- App tray icons are on the right. Incoming notifications briefly replace the unread icons on the left with a ticker. The title and body slide upwards one line at a time (up to five displayed lines), and a newer notification interrupts the current ticker. Dismissible cards remain on the Notifications page until cleared or the bar exits.
 
 ## Notification daemon
 
 The bar can own `org.freedesktop.Notifications` directly. It does not stop or replace a running daemon. To switch from Mako, disable its launch in your session and restart the bar once the notification name is free. To retain Mako instead, set `notifications = false` under `[features]`; in that mode the bar does not show Mako notifications.
 
+The bar tries the supplied app icon, the sender's desktop entry, and the installed app name before falling back to the generic notification icon. Notification cards still give a supplied content image priority.
+
 ## Configuration
 
 `config.toml` is the complete default configuration. Values include the bar/shade colors and dimensions, enabled features, refresh periods, volume controls, `[[navigation.buttons]]` entries and `navigation.height`. Each navigation command is an argument array, not a shell string. Older configs can add `dismiss_animation_ms = 200` under `[notifications]` to tune the swipe and card collapse animations (the default is 200 ms).
 
-Sizes are in GTK logical pixels; the Wayland compositor handles output scaling. Update older configs to `[bar]` `height = 32` and `font_size = 15` for the current defaults; older `navigation.height = 56` stays valid but 44 is the new default. `[shade]` sets the landscape panel dimensions, swipe thresholds, animation durations and slider timeout. `[notifications]` sets `max_icons` and `ticker_ms` (zero disables the ticker).
+Sizes are in GTK logical pixels; the Wayland compositor handles output scaling. Update older configs to `[bar]` `height = 32` and `font_size = 15` for the current defaults; older `navigation.height = 56` stays valid but 44 is the new default. `[shade]` sets the landscape panel dimensions, swipe thresholds, animation durations and slider timeout. Under `[notifications]`, `max_icons` limits unread icons and `ticker_ms` is the hold time **per line** (zero disables the ticker). Older configs can add `ticker_animation_ms = 180` to tune the slide duration (zero disables the animation).
 
 ### Quick Settings layout
 
